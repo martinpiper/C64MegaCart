@@ -75,6 +75,17 @@ void ShowCartridgeState();
 
 void InitCartTool(void);
 
+// Switches the power of the cartridges off (the relay) and then puts every line of the slots low: PHI2 first, the
+// address, the data (the data latch off the bus), the select lines, R/W, the reset; the LEDs off. Without it the high
+// levels of the latches (the select lines are high when not active, R/W, PHI2) powered a cartridge between two runs
+// through the protection diodes of its chips: D5 lit with an EasyFlash 1 in the slot and the relay off (piper1).
+void PowerOffCartridges(void);
+
+// Waits until the relay has had 100 ms to switch the power of the cartridges on. The time counts from the latch
+// update that switched the relay on after it was off for more than a moment (200 us: the relay does not open that
+// fast), so the second option of a command line does not wait again.
+void WaitForCartridgePower(void);
+
 void SetDataIO1(int address, int data);
 
 void SetDataIO2(int data);

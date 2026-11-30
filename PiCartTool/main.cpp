@@ -15,12 +15,15 @@
 #include <sys/wait.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <signal.h>
 #include <functional>
 #include <vector>
 #include "EF3.h"
 #include "IDE64.h"
 #include "EasyFlash1.h"
 #include "EFRam.h"
+#include "RetroReplay.h"
+#include "RRNetMK3.h"
 
 // The data polling of --write gives up 5 ms after its first 100 passes. Programming a byte takes some us, the data sheets
 // of these flash chips give at most some 100 us.
@@ -447,8 +450,90 @@ static void DetectTeensyNotes(void)
 	}
 }
 
+// A 16K cartridge whose ROMH shows the same 8KB as ROML: an 8K ROM that is also selected by ROMH (seen with an Aztec
+// module on piper1). Reads all of ROML and ROMH of the slot.
+static const char* kMirrorNote = "; ROMH shows the same 8K as ROML: an 8K ROM seen at both";
+static bool DetectRomhMirrorsRoml(int programmerSlot)
+{
+	SelectProgrammerSlotForLines(programmerSlot);
+	for (int address = 0; address < 0x2000; address++)
+	{
+		if (GetDataROML(address) != GetDataROMH(address))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// --detect writes flash commands ($aa, $55, $90, $f0 ...) to ROML and ROMH of all slots at once. A flash takes them as
+// commands, but an EEPROM (the AT28C64 of an RR-Net MK3) stores them as data: on piper1 (2026-11-25) they overwrote 7
+// bytes of an RR-Net MK3, among them its start vector at $8000, so the C64 did not start its firmware. So the 8 KB of
+// ROML and ROMH of each slot are read before and after the detection, and bytes that changed are written back.
+static const int kDetectKeep = 0x2000;
+// More changed bytes than this are no stored commands (RAM, or a cartridge that is not the same after the reset)
+static const int kDetectRestoreMax = 64;
+
+static void DetectReadKeep(int programmerSlot, std::vector<unsigned char> data[2])
+{
+	EF3SelectProgrammerSlot(programmerSlot);
+	for (int high = 0; high < 2; high++)
+	{
+		data[high].resize(kDetectKeep);
+		for (int address = 0; address < kDetectKeep; address++)
+		{
+			data[high][address] = (unsigned char) (high ? GetDataROMH(address) : GetDataROML(address));
+		}
+	}
+}
+
+// Writes one byte back as a C64 write (the same write that changed it) and waits until it reads back: an EEPROM is busy
+// for some ms after a write. True when it reads back.
+static bool DetectWriteBack(int programmerSlot, bool high, int address, int value)
+{
+	if (high)
+	{
+		SetDataROMHWithPHI2Edge(address, value);
+	}
+	else
+	{
+		SetDataROMLWithPHI2Edge(address, value);
+	}
+	EF3SelectProgrammerSlot(programmerSlot);
+	auto start = std::chrono::steady_clock::now();
+	do
+	{
+		if ((high ? GetDataROMH(address) : GetDataROML(address)) == value)
+		{
+			return true;
+		}
+	} while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(20));
+	return false;
+}
+
 static void Detect(void)
 {
+	// Before anything else: without the programmer every slot would read as empty
+	const int floating = FloatingDataPins();
+	if (floating == 0xff)
+	{
+		printf("No programmer at the GPIO pins: D0-D7 (GPIO 0-7) follow the pull-up and the pull-down of the Pi, nothing drives them. Is the programmer connected to the Pi?\n");
+		sExitCode = 1;
+		return;
+	}
+	if (floating)
+	{
+		std::string pins;
+		for (int i = 0; i < 8; i++)
+		{
+			if (floating & (1 << i))
+			{
+				pins += (pins.empty() ? "" : ", ") + std::string("D") + std::to_string(i);
+			}
+		}
+		printf("Warning: the programmer does not drive %s (GPIO 0-7 are D0-D7): these pins follow the pull-up and the pull-down of the Pi. A loose cable or a broken pull-up?\n", pins.c_str());
+		sExitCode = 1;
+	}
 	const int kMaxProgrammerSlots = kDetectMaxProgrammerSlots;
 	const DetectID ids[] = {
 		{ "EasyFlash 3", "MX29LV640EB", { "PHI2 edge, ROML", true, false, 0, 0, false }, 0xaaa, 0x555, 0xc2, 2, 0xcb },
@@ -467,7 +552,7 @@ static void Detect(void)
 	bool savedReversed = flashCommandsReversed;
 	flashCommandsReversed = false;
 
-	printf("Detecting the cartridges in programmer slots 1 to %d, nothing is erased or written\n", kMaxProgrammerSlots);
+	printf("Detecting the cartridges in programmer slots 1 to %d, nothing is erased (a cartridge that stores the flash commands as data is written back)\n", kMaxProgrammerSlots);
 	// No IO1 read before the bank tests: the c64-uni-cart takes the value of the open bus with every IO1 access
 	DetectReset();
 	unsigned char before[kMaxProgrammerSlots][2][kDetectBytes];
@@ -485,6 +570,11 @@ static void Detect(void)
 		{
 			vectorsEmpty[programmerSlot] = vectorsEmpty[programmerSlot] && GetDataROMH(address) == 0xff;
 		}
+	}
+	std::vector<unsigned char> keep[kMaxProgrammerSlots][2];
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		DetectReadKeep(programmerSlot, keep[programmerSlot]);
 	}
 
 	const DetectID* found[kMaxProgrammerSlots] = {};
@@ -964,6 +1054,76 @@ static void Detect(void)
 	}
 	// The IO1 reads changed the bank of a c64-uni-cart, the reset sets every cartridge back
 	DetectReset();
+	// Retro Replay whose MACH logic only takes writes with dot clock pulses (it makes its write cycles from the dot
+	// clock): the writes above did not reach it. $de01 is written with the bank bits while the dot clock line pulses
+	// 8 times, PHI2 stays high (no falling edge while IO1 is active, so an EasyFlash 3 does not drive the data bus),
+	// then the status in $de01 must give them back. Only used for slots no other rule names.
+	bool rrDotClock[kMaxProgrammerSlots] = {};
+	{
+		auto writeDotClock = [](int value)
+		{
+			DataLatchOut::SetAddress(0xde01);
+			DataLatchOut::SetData(value);
+			C64Control::ClearPHI2();
+			C64Control::SetDataLatchOut();
+			C64Control::SetWrite();
+			C64Control::UpdateLatch();
+			C64Control::SetPHI2();
+			C64Control::SetIO1();
+			C64Control::UpdateLatch();
+			for (int i = 0; i < 8; i++)
+			{
+				C64Control::SetFlashWrite();
+				C64Control::UpdateLatch();
+				C64Control::ClearFlashWrite();
+				C64Control::UpdateLatch();
+			}
+			C64Control::ClearIO1();
+			C64Control::UpdateLatch();
+			C64Control::SetRead();
+			C64Control::ClearDataLatchOut();
+			C64Control::UpdateLatch();
+		};
+		int status0[kMaxProgrammerSlots];
+		for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+		{
+			EF3SelectProgrammerSlot(programmerSlot);
+			status0[programmerSlot] = GetDataIO1(0xde01);
+			rrDotClock[programmerSlot] = (status0[programmerSlot] & 0x98) == 0 && status0[programmerSlot] != 0xff;
+		}
+		for (int bits : { 0x18, 0x80, 0x08 })
+		{
+			writeDotClock(bits);
+			for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+			{
+				EF3SelectProgrammerSlot(programmerSlot);
+				rrDotClock[programmerSlot] = rrDotClock[programmerSlot] && (GetDataIO1(0xde01) & 0x98) == bits;
+			}
+		}
+		DetectReset();
+	}
+	// RR-Net MK3 in the slot (and other cards with a CS8900A at $de00): PacketPage $0000 reads the product ID $630e.
+	// $de02 also goes to the mode register of a Megabyter and the control register of an EasyFlash 1/3, with $00; the
+	// reset after it sets them back.
+	// An RR-Net MK3 whose CS8900A does not answer on its own in a slot (seen with one that works on the clock port of a
+	// Retro Replay, it reads $030e) is still found by the end of its EEPROM in ROML: the MAC with both check bytes.
+	bool cs8900[kMaxProgrammerSlots] = {};
+	int cs8900ID[kMaxProgrammerSlots] = {};
+	DetectSetIO1(2, 0);
+	DetectSetIO1(3, 0);
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		EF3SelectProgrammerSlot(programmerSlot);
+		int low = GetDataIO1(0xde04);
+		EF3SelectProgrammerSlot(programmerSlot);
+		cs8900ID[programmerSlot] = low | GetDataIO1(0xde05) << 8;
+		cs8900[programmerSlot] = cs8900ID[programmerSlot] == 0x630e;
+	}
+	DetectReset();
+	auto rrNetMac = [&](int programmerSlot, int& hi, int& lo)
+	{
+		return keep[programmerSlot][0].size() == 0x2000 && RrNetMacValid(keep[programmerSlot][0].data(), hi, lo);
+	};
 	auto isGmod3 = [&](int programmerSlot)
 	{
 		const int* r = io1[programmerSlot];
@@ -986,6 +1146,7 @@ static void Detect(void)
 		}
 		int g = game[programmerSlot], e = exrom[programmerSlot];
 		char size[48] = "";
+		int macHi, macLo;
 		int numBanks = banks[programmerSlot] ? banks[programmerSlot] : addressBanks[programmerSlot];
 		if (numBanks > 0)
 		{
@@ -1015,6 +1176,16 @@ static void Detect(void)
 				printf("EasyFlash 1 or compatible (flash ID $%02x $%02x in ROML and ROMH, %s)\n", id[0], id[1], flashChip(id[0], id[1]));
 			}
 		}
+		else if (cs8900[programmerSlot])
+		{
+			printf("RR-Net MK3 or another card with a CS8900A at $de00 (product ID $630e at PacketPage $0000%s, --rrnetid shows more)\n",
+				g == 1 && e == 1 ? ", the ROM is off: flash jumper set?" : "");
+		}
+		else if (rrNetMac(programmerSlot, macHi, macLo))
+		{
+			printf("RR-Net MK3 (ROML ends with the MAC 28:CD:4C:FF:%02X:%02X and its check bytes), but its CS8900A does not answer (PacketPage $0000 reads $%04x, not $630e), --rrnetid shows more\n",
+				macHi, macLo, cs8900ID[programmerSlot]);
+		}
 		else if (ide64[programmerSlot])
 		{
 			printf("IDE64 V4.x ($DE32 reads $%02x, $DE60-$DEFF show the ROM, --ide64id shows more)\n", ide64Status[programmerSlot]);
@@ -1026,6 +1197,11 @@ static void Detect(void)
 		else if (arBank[programmerSlot] && (rrStatus[programmerSlot] & 0xb8) == 0x08)
 		{
 			printf("Retro Replay or Nordic Replay (Action Replay compatible, $de01 reads back the bank%s)\n", (rrStatus[programmerSlot] & 1) ? ", flash jumper set" : "");
+		}
+		else if (rrDotClock[programmerSlot])
+		{
+			printf("Retro Replay or Nordic Replay ($de01 reads back the bank, but only after writes with dot clock pulses%s; use --rrdotclock with the Retro Replay options)\n",
+				(rrStatus[programmerSlot] & 1) ? ", flash jumper set" : "");
 		}
 		else if (io2Mirror[programmerSlot] && arBank[programmerSlot] && rrStatus[programmerSlot] == 0xff)
 		{
@@ -1125,11 +1301,13 @@ static void Detect(void)
 		}
 		else if (!allEmpty && g == 0 && e == 0 && anyEF3)
 		{
-			printf("16K ROM cartridge (normal 16K, or a Comal 80: with an EasyFlash 3 in the programmer its bank can not be switched)\n");
+			printf("16K ROM cartridge (normal 16K, or a Comal 80: with an EasyFlash 3 in the programmer its bank can not be switched%s)\n",
+				DetectRomhMirrorsRoml(programmerSlot) ? kMirrorNote : "");
 		}
 		else if (!allEmpty && g == 0 && e == 0)
 		{
-			printf("16K ROM cartridge (normal 16K, the bank in $de00 does not change the data)\n");
+			printf("16K ROM cartridge (normal 16K, the bank in $de00 does not change the data%s)\n",
+				DetectRomhMirrorsRoml(programmerSlot) ? kMirrorNote : "");
 		}
 		else if (!allEmpty && g == 0 && e == 1)
 		{
@@ -1150,6 +1328,99 @@ static void Detect(void)
 		else
 		{
 			printf("unknown (_GAME=%d _EXROM=%d, $de00 reads $%02x, ROML %02x %02x %02x %02x), --probe shows more\n", g, e, io1[programmerSlot][2], before[programmerSlot][0][0], before[programmerSlot][0][1], before[programmerSlot][0][2], before[programmerSlot][0][3]);
+		}
+	}
+
+	// Bytes the detection wrote into a cartridge (an EEPROM): written back when only a few bytes changed. The writes go
+	// to all slots at once, so with more than one changed slot only when all of them had the same bytes there before
+	// (a programmer with one slot, where every slot reads the same cartridge, or the same cartridges); else it warns.
+	DetectReset();
+	std::vector<int> changed[kMaxProgrammerSlots][2];
+	int changedSlots = 0;
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		if (ss5[programmerSlot])
+		{
+			continue;
+		}
+		std::vector<unsigned char> now[2];
+		DetectReadKeep(programmerSlot, now);
+		for (int high = 0; high < 2; high++)
+		{
+			for (int address = 0; address < kDetectKeep; address++)
+			{
+				if (now[high][address] != keep[programmerSlot][high][address])
+				{
+					changed[programmerSlot][high].push_back(address);
+				}
+			}
+		}
+		changedSlots += !changed[programmerSlot][0].empty() || !changed[programmerSlot][1].empty();
+	}
+	bool sameChanges = true;
+	int firstChanged = -1;
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		if (changed[programmerSlot][0].empty() && changed[programmerSlot][1].empty())
+		{
+			continue;
+		}
+		if (firstChanged < 0)
+		{
+			firstChanged = programmerSlot;
+			continue;
+		}
+		for (int high = 0; high < 2; high++)
+		{
+			sameChanges = sameChanges && changed[programmerSlot][high] == changed[firstChanged][high];
+			for (int address : changed[programmerSlot][high])
+			{
+				sameChanges = sameChanges && keep[programmerSlot][high][address] == keep[firstChanged][high][address];
+			}
+		}
+	}
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		int count = (int) (changed[programmerSlot][0].size() + changed[programmerSlot][1].size());
+		if (count == 0)
+		{
+			continue;
+		}
+		std::string where;
+		for (int high = 0; high < 2; high++)
+		{
+			for (size_t i = 0; i < changed[programmerSlot][high].size() && i < 8; i++)
+			{
+				char text[32];
+				snprintf(text, sizeof(text), "%s%s $%04x", where.empty() ? "" : ", ", high ? "ROMH" : "ROML", changed[programmerSlot][high][i]);
+				where += text;
+			}
+		}
+		if (count > 8)
+		{
+			where += ", ...";
+		}
+		if ((changedSlots > 1 && !sameChanges) || count > kDetectRestoreMax)
+		{
+			printf("WARNING: programmer slot %d: %d bytes of ROML/ROMH changed during the detection (%s), not written back (%s)\n", programmerSlot + 1, count, where.c_str(),
+				count > kDetectRestoreMax ? "too many for stored flash commands" : "more than one slot changed, other bytes, the writes go to all slots");
+			continue;
+		}
+		int failed = 0;
+		for (int high = 0; high < 2; high++)
+		{
+			for (int address : changed[programmerSlot][high])
+			{
+				failed += !DetectWriteBack(programmerSlot, high, address, keep[programmerSlot][high][address]);
+			}
+		}
+		if (failed)
+		{
+			printf("WARNING: programmer slot %d: the detection wrote into %d bytes of ROML/ROMH (an EEPROM or RAM, not a flash: %s), %d of them could not be written back\n", programmerSlot + 1, count, where.c_str(), failed);
+		}
+		else
+		{
+			printf("Programmer slot %d: the detection wrote into %d bytes of ROML/ROMH (an EEPROM or RAM, not a flash: %s), they are written back and read as before; its type above can be wrong, the tests saw the data change\n", programmerSlot + 1, count, where.c_str());
 		}
 	}
 
@@ -1261,6 +1532,119 @@ static void PrintHelp(const char* program)
 	fclose(readMe);
 }
 
+// Reads 8 KB of ROML of the bank that is set with ROML low for the whole bank: only the address changes from byte to
+// byte, with one read each (as EF3ReadCurrentChip() does). For --verify, whose image shows a wrong read; --read keeps
+// its two reads of every byte with ROML switched each time, for slow ROMs.
+// Megabyter and Gmod2 on a Pi Zero 2W: 0.68 s per MB instead of 2.15 s, the same data in all 5 slots, also with the
+// wait of GetInputByte() shortened by 4 of its 5 timer ticks.
+static void ReadBankRomlLow(unsigned char* data)
+{
+	C64Control::ClearFlashWrite();
+	C64Control::ClearDataLatchOut();
+	C64Control::ClearHighROM();
+	DataLatchOut::SetAddress(0);
+	C64Control::SetLowROM();
+	C64Control::UpdateLatch();
+	for (int address = 0; address < 8192; address++)
+	{
+		DataLatchOut::SetAddress(address);
+		data[address] = (unsigned char) GetInputByte();
+	}
+	C64Control::ClearLowROM();
+	C64Control::UpdateLatch();
+}
+
+// One byte of ROML as --read reads it: ROML on and off for every read, with a growing wait, until two reads are the same
+static int ReadByteRomlTwice(int address)
+{
+	DataLatchOut::SetAddress(address);
+	int gotPrevious = -1;
+	int gotNow = -2;
+	for (int tries = 0; tries < 40 && gotPrevious != gotNow; tries++)
+	{
+		gotPrevious = gotNow;
+		C64Control::SetLowROM();
+		C64Control::UpdateLatch();
+		delayMicroseconds(1 + tries / 2);
+		gotNow = GetInputByte();
+		C64Control::ClearLowROM();
+		C64Control::UpdateLatch();
+	}
+	return gotNow;
+}
+
+// The slots of --verify and --verifyserial: the used slots of --slots or --slotlist, with one slot the active slot
+static std::vector<int> VerifySlots(void)
+{
+	std::vector<int> slots = UsedSlots();
+	if (slots.size() <= 1 && usedSlotMask == 1)
+	{
+		slots.assign(1, theActiveSlot);
+	}
+	return slots;
+}
+
+// The file of --verify or --verifyserial followed by $ff up to size. False (with a message) when it can not be read or
+// is longer.
+static bool LoadVerifyFile(const char* filename, size_t size, std::vector<unsigned char>& image)
+{
+	FILE* in = fopen(filename, "rb");
+	if (!in)
+	{
+		printf("Error reading input file\n");
+		return false;
+	}
+	image.assign(size + 1, 0xff);
+	size_t length = fread(image.data(), 1, size + 1, in);
+	fclose(in);
+	if (length > size)
+	{
+		printf("%s is longer than the %zu bytes to verify\n", filename, size);
+		return false;
+	}
+	image.resize(size);
+	std::fill(image.begin() + length, image.end(), 0xff);
+	return true;
+}
+
+// The result line of a slot, "Verify slot 2: OK" or "Verify slot 2: FAIL, 12 bytes wrong, first at $1f00"
+static void PrintVerifyResult(const char* what, int slot, size_t wrong, size_t first, size_t secondReads)
+{
+	if (wrong)
+	{
+		printf("%s slot %d: FAIL, %zu bytes wrong, first at $%zx\n", what, slot + 1, wrong, first);
+		sExitCode = 1;
+	}
+	else if (secondReads)
+	{
+		printf("%s slot %d: OK (%zu bytes only right with a second read)\n", what, slot + 1, secondReads);
+	}
+	else
+	{
+		printf("%s slot %d: OK\n", what, slot + 1);
+	}
+	fflush(stdout);
+}
+
+// Waits for the erase in every used slot. False, with a message, when a slot does not end it: the flash is not erased,
+// so the caller stops.
+static bool WaitForEraseOfUsedSlots(void)
+{
+	bool erased = true;
+	for (int slot : UsedSlots())
+	{
+		InterfaceControl::SetActiveSlot(slot);
+		if (!WaitForStatusRegisterEqual(0xff))
+		{
+			printf("Programmer slot %d: the erase did not end, nothing more is done\n", slot + 1);
+			erased = false;
+			break;
+		}
+	}
+	InterfaceControl::SetActiveSlot(theActiveSlot);
+	return erased;
+}
+
 int main(int argc, char** argv)
 {
 	unsigned char bankData[8192];
@@ -1285,6 +1669,24 @@ int main(int argc, char** argv)
 
 	HardwareInit();
 	InitCartTool();
+	// Ctrl-C, Stop of the GUI (the terminal sends Ctrl-C), a lost SSH connection (SIGHUP) or kill: the power of the
+	// cartridges off and every line low as at the normal end, not left on
+	{
+		struct sigaction action = {};
+		action.sa_handler = [](int sig)
+		{
+			PowerOffCartridges();
+			static const char text[] = "\nStopped: the power of the cartridges is off\n";
+			ssize_t written = write(STDOUT_FILENO, text, sizeof(text) - 1);
+			(void) written;
+			_exit(128 + sig);
+		};
+		sigemptyset(&action.sa_mask);
+		for (int sig : { SIGINT, SIGTERM, SIGHUP, SIGQUIT })
+		{
+			sigaction(sig, &action, nullptr);
+		}
+	}
 
 	int argPos = 1;
 	while (argPos < argc)
@@ -1361,6 +1763,13 @@ int main(int argc, char** argv)
 			gpioFast = false;
 			continue;
 		}
+		if (strcasecmp(argv[argPos], "--latchpulse") == 0)
+		{
+			argPos++;
+			latchPulseWrites = std::max(0, std::stoi(argv[argPos], nullptr, 0));
+			argPos++;
+			continue;
+		}
 		// Before the power relay is switched on: the cartridges stay off
 		if (strcasecmp(argv[argPos], "--gpiotest") == 0)
 		{
@@ -1380,6 +1789,56 @@ int main(int argc, char** argv)
 			continue;
 		}
 
+		// The slots and --loop touch no cartridge: they come before the power on and the reset that every option below
+		// starts with (each of them cost 100 ms and a reset of the cartridges)
+		if (strcasecmp(argv[argPos], "--slots") == 0 || strcasecmp(argv[argPos], "-s") == 0)
+		{
+			argPos++;
+			int count = std::stoi(argv[argPos], nullptr, 0);
+			argPos++;
+			if (count < 1 || count > 5)
+			{
+				printf("--slots needs 1 to 5\n");
+				sExitCode = 1;
+				break;
+			}
+			SetSlotCount(count);
+
+			continue;
+		}
+
+		// --slotlist 1,3,5: only these programmer slots are used, for example with cartridges in a case that do not
+		// fit next to each other. All slots still get every write; erasing and the data polling wait only for these.
+		if (strcasecmp(argv[argPos], "--slotlist") == 0)
+		{
+			argPos++;
+			if (argPos >= argc || !SetSlotList(argv[argPos]))
+			{
+				printf("--slotlist needs a list of the slots 1 to 5, for example 1,3,5\n");
+				sExitCode = 1;
+				break;
+			}
+			argPos++;
+			printf("Programmer slots used: %s\n", UsedSlotsText().c_str());
+
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--activeslot") == 0 || strcasecmp(argv[argPos], "-as") == 0)
+		{
+			argPos++;
+			theActiveSlot = std::stoi(argv[argPos], nullptr, 0);
+			argPos++;
+
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--loop") == 0 || strcasecmp(argv[argPos], "-l") == 0)
+		{
+			argPos = 1;
+			continue;
+		}
+
 		HardwareInit();
 		InitCartTool();
 
@@ -1389,6 +1848,9 @@ int main(int argc, char** argv)
 		if (strcasecmp(argv[argPos], "--waitbutton") == 0 || strcasecmp(argv[argPos], "-b") == 0)
 		{
 			argPos++;
+			// The relay is off; InitCartTool() above set the lines to their high idle levels, which would power the
+			// cartridges through their signal lines while waiting (the game scripts wait here, often for minutes)
+			PowerOffCartridges();
 			printf("Waiting for button...\n");
 			while (digitalRead(24) == HIGH)
 			{
@@ -1412,7 +1874,10 @@ int main(int argc, char** argv)
 		// Enable power
 		InterfaceControl::SetRelay1();
 		InterfaceControl::UpdateLatch();
-		delay(100); // A small delay to allow the relay to physically switch on the cartridge power
+		// A small delay to allow the relay to physically switch on the cartridge power: 100 ms after it was switched
+		// on. InitCartTool() above switches it off for a few microseconds before every option, which the relay does
+		// not follow: when the power was on for the option before, there is nothing to wait for.
+		WaitForCartridgePower();
 
 		ResetCartridge();
 
@@ -1432,6 +1897,7 @@ int main(int argc, char** argv)
 				SendChipCommandErase();
 			}
 
+			bool chipsErased = true;
 			for (int slot : UsedSlots())
 			{
 				InterfaceControl::SetActiveSlot(slot);
@@ -1440,15 +1906,29 @@ int main(int argc, char** argv)
 				{
 					printf("Waiting for chip %d\n", chip);
 					SetDataIO2(chip);
-					WaitForStatusRegisterEqual(0xff);
+					if (!WaitForStatusRegisterEqual(0xff))
+					{
+						printf("Programmer slot %d: the erase of chip %d did not end, nothing more is done\n", slot + 1, chip);
+						chipsErased = false;
+						break;
+					}
 				}
 
 				SetDataIO2(0);
+				if (!chipsErased)
+				{
+					break;
+				}
 			}
 
 			InterfaceControl::ClearLED0();
 			InterfaceControl::UpdateLatch();
 
+			if (!chipsErased)
+			{
+				sExitCode = 1;
+				break;
+			}
 			continue;
 		}
 
@@ -1462,15 +1942,128 @@ int main(int argc, char** argv)
 			printf("Erasing...\n");
 			SendChipCommandErase();
 
-			for (int slot : UsedSlots())
+			bool erased = WaitForEraseOfUsedSlots();
+
+			InterfaceControl::ClearLED0();
+			InterfaceControl::UpdateLatch();
+
+			if (!erased)
+			{
+				sExitCode = 1;
+				break;
+			}
+			continue;
+		}
+
+		// --erasestart sends the chip erase and does not wait, --erasewait waits for it. Between them only what leaves
+		// the flash alone: the serial EEPROM of the Gmod2 is written through $de00 with ROML and ROMH off, so
+		// --eraseserial and --writeserial (about 4 s) fit into the 4 s of the chip erase. Every option starts with a
+		// reset and $00 in the bank register; the Am29F040 of the Gmod2 has no reset pin, its erase goes on.
+		// 5 Gmod2 on a Pi Zero 2W, 3 runs: flash and EEPROM right in all slots, 0 to 0.13 s of the erase were left.
+		if (strcasecmp(argv[argPos], "--erasestart") == 0)
+		{
+			argPos++;
+
+			InterfaceControl::SetLED0();
+			InterfaceControl::UpdateLatch();
+
+			printf("Erasing, --erasewait waits for it...\n");
+			SendChipCommandErase();
+
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--erasewait") == 0)
+		{
+			argPos++;
+
+			InterfaceControl::SetLED0();
+			InterfaceControl::UpdateLatch();
+
+			printf("Waiting for the erase...\n");
+			bool erased = WaitForEraseOfUsedSlots();
+
+			InterfaceControl::ClearLED0();
+			InterfaceControl::UpdateLatch();
+
+			if (!erased)
+			{
+				sExitCode = 1;
+				break;
+			}
+			continue;
+		}
+
+		// --eraseifneeded <banks>: no erase when the banks read $ff in every used slot (a new flash). The read stops at
+		// the first other byte, so with used cartridges it costs nothing. 5 empty Megabyters: 3.4 s instead of 6 s.
+		if (strcasecmp(argv[argPos], "--eraseifneeded") == 0)
+		{
+			argPos++;
+			if (argPos >= argc)
+			{
+				printf("--eraseifneeded needs the number of banks\n");
+				sExitCode = 1;
+				break;
+			}
+			int numBanks = std::stoi(argv[argPos], nullptr, 0);
+			argPos++;
+
+			InterfaceControl::SetLED0();
+			InterfaceControl::UpdateLatch();
+
+			printf("Looking for data in %d banks...\n", numBanks);
+			int usedSlot = -1, usedBank = 0;
+			for (int slot : VerifySlots())
 			{
 				InterfaceControl::SetActiveSlot(slot);
-				WaitForStatusRegisterEqual(0xff);
+				InterfaceControl::UpdateLatch();
+				for (int bank = 0; bank < numBanks && usedSlot < 0; bank++)
+				{
+					SetDataIO1(0, bank);
+					SetDataIO2(bank >> 8);
+					ReadBankRomlLow(bankData);
+					for (int address = 0; address < (int) sizeof(bankData); address++)
+					{
+						// A byte that is not $ff is read again the way --read does it
+						if (bankData[address] != 0xff && ReadByteRomlTwice(address) != 0xff)
+						{
+							usedSlot = slot;
+							usedBank = bank;
+							break;
+						}
+					}
+				}
+				if (usedSlot >= 0)
+				{
+					break;
+				}
+			}
+			InterfaceControl::SetActiveSlot(theActiveSlot);
+			InterfaceControl::UpdateLatch();
+			SetDataIO1(0, 0);
+			SetDataIO2(0);
+
+			bool erased = true;
+			if (usedSlot < 0)
+			{
+				printf("Empty: %d banks read $ff in every slot, no erase\n", numBanks);
+			}
+			else
+			{
+				printf("Programmer slot %d has data in bank %d\n", usedSlot + 1, usedBank);
+				printf("Erasing...\n");
+				SendChipCommandErase();
+				erased = WaitForEraseOfUsedSlots();
 			}
 
 			InterfaceControl::ClearLED0();
 			InterfaceControl::UpdateLatch();
 
+			if (!erased)
+			{
+				sExitCode = 1;
+				break;
+			}
 			continue;
 		}
 
@@ -1488,11 +2081,16 @@ int main(int argc, char** argv)
 			if (fp == 0)
 			{
 				printf("Error reading input file\n");
+				sExitCode = 1;
 				continue;
 			}
 
 			bool gotError = false;
 			int bank = 0;
+			// The data polling: the slot that is selected, and the direction of the next pass (see below)
+			const std::vector<int> pollSlots = UsedSlots();
+			int polledSlot = theActiveSlot;
+			bool pollForward = true;
 			if (flashUnlockBypass)
 			{
 				SendChipCommandUnlockBypass();
@@ -1554,28 +2152,38 @@ int main(int argc, char** argv)
 
 					PerformCartridgeWriteCycle();
 
-					// Data polling of all slots in passes: one pass sets ROML low once and reads every slot that is not done
-					// yet. With ROML low every slot drives its data, so the next slot only needs the latch update of the slot
-					// select (the data bus follows it in less than 100ns, the wait in GetInputByte() covers it).
+					// Data polling of all slots in passes. ROML is low for all passes of a byte: with it every slot drives
+					// its data, so a slot only needs the latch update of its select (the data bus follows it in less than
+					// 100ns, the wait in GetInputByte() covers it). The passes go forwards and backwards through the slots
+					// by turns, so the first slot of a pass is the one that is selected already, for the next byte as well.
+					// The commands and the bank register reach every slot, whichever is selected; the active slot is
+					// selected again after the last byte.
+					// Before, every pass switched ROML on and off, and every byte ended with the slot select of the active
+					// slot: 5 Megabyters 14.08 us per byte, now 13.11 (Pi Zero 2W), 5 Gmod2 18.42 and 17.76.
 					int slotsNotDone = usedSlotMask;
 					int iterations = 0;
 					std::chrono::steady_clock::time_point pollTimeoutStart;
+					C64Control::SetLowROM();
+					C64Control::UpdateLatch();
 					while (slotsNotDone != 0)
 					{
-						C64Control::SetLowROM();
-						C64Control::UpdateLatch();
 						//				delay(0);	// Certainly more than the 20ns for a bus read
 						if (iterations > 50)
 						{
 							delayMicroseconds(1);
 						}
-						for (int slot : UsedSlots())
+						for (size_t i = 0; i < pollSlots.size(); i++)
 						{
+							int slot = pollForward ? pollSlots[i] : pollSlots[pollSlots.size() - 1 - i];
 							if ((slotsNotDone & (1 << slot)) == 0)
 							{
 								continue;
 							}
-							InterfaceControl::SetActiveSlot(slot);
+							if (slot != polledSlot)
+							{
+								InterfaceControl::SetActiveSlot(slot);
+								polledSlot = slot;
+							}
 							// Without it the data polling of the DIY Gmod2 can read DQ7 (on D0) as done too early
 							if (readDelayMicroSeconds > 0)
 							{
@@ -1586,8 +2194,7 @@ int main(int argc, char** argv)
 								slotsNotDone &= ~(1 << slot);
 							}
 						}
-						C64Control::ClearLowROM();
-						C64Control::UpdateLatch();
+						pollForward = !pollForward;
 						// Gives up after 100 passes and then kPollTimeoutMicroseconds more. The passes alone are a short time on
 						// a fast Pi (on the Pi 5 much less than on the Zero 2W), the time makes sure a slow byte is not reported
 						// as an error. The clock is only read from pass 100 on, so the normal case costs nothing.
@@ -1602,7 +2209,9 @@ int main(int argc, char** argv)
 							{
 								continue;
 							}
-							for (int slot : UsedSlots())
+							C64Control::ClearLowROM();
+							C64Control::UpdateLatch();
+							for (int slot : pollSlots)
 							{
 								if ((slotsNotDone & (1 << slot)) != 0)
 								{
@@ -1611,10 +2220,12 @@ int main(int argc, char** argv)
 							}
 							ReportCartridgeError();
 							gotError = true;
+							sExitCode = 1;
 							break;
 						}
 					}
-					InterfaceControl::SetActiveSlot(theActiveSlot);
+					C64Control::ClearLowROM();
+					C64Control::UpdateLatch();
 				}
 
 				if (gotError)
@@ -1625,11 +2236,14 @@ int main(int argc, char** argv)
 				printf("\nBank done\n");
 				bank++;
 			}
+			fclose(fp);
 			if (flashUnlockBypass)
 			{
 				SendChipCommandUnlockBypassReset();
 			}
 
+			// The polling left its last slot selected
+			InterfaceControl::SetActiveSlot(theActiveSlot);
 			InterfaceControl::ClearLED1();
 			InterfaceControl::UpdateLatch();
 
@@ -1653,22 +2267,24 @@ int main(int argc, char** argv)
 
 			SendChipCommandBlockErase();
 
-			for (int slot : UsedSlots())
-			{
-				InterfaceControl::SetActiveSlot(slot);
-				WaitForStatusRegisterEqual(0xff);
-			}
-
-			InterfaceControl::SetActiveSlot(theActiveSlot);
+			bool erased = WaitForEraseOfUsedSlots();
 
 			InterfaceControl::ClearLED0();
 			InterfaceControl::UpdateLatch();
 
+			if (!erased)
+			{
+				sExitCode = 1;
+				break;
+			}
 			continue;
 		}
 
-		if (strcasecmp(argv[argPos], "--read") == 0 || strcasecmp(argv[argPos], "-r") == 0)
+		// --read16: ROML and then ROMH of every bank (normal 8K/16K and Ultimax cartridges, and those with both)
+		if (strcasecmp(argv[argPos], "--read") == 0 || strcasecmp(argv[argPos], "-r") == 0 ||
+			strcasecmp(argv[argPos], "--read16") == 0)
 		{
+			bool bothHalves = strcasecmp(argv[argPos], "--read16") == 0;
 			argPos++;
 			int numBanks = std::stoi(argv[argPos], nullptr, 0);
 			argPos++;
@@ -1679,6 +2295,12 @@ int main(int argc, char** argv)
 			int maxDelayNeeded = 0;
 			fp = fopen(argv[argPos], "wb");
 			argPos++;
+			if (fp == 0)
+			{
+				printf("Error writing output file\n");
+				sExitCode = 1;
+				continue;
+			}
 
 			for (int bank = 0; bank < numBanks; bank++)
 			{
@@ -1686,6 +2308,8 @@ int main(int argc, char** argv)
 				SetDataIO1(0, bank);
 				SetDataIO2(bank >> 8);
 
+				for (int half = 0; half < (bothHalves ? 2 : 1); half++)
+				{
 				for (int address = 0; address < (int)sizeof(bankData); address++)
 				{
 					/*
@@ -1708,7 +2332,14 @@ int main(int argc, char** argv)
 					{
 						gotPrevious = gotNow;
 
-						C64Control::SetLowROM();
+						if (half == 0)
+						{
+							C64Control::SetLowROM();
+						}
+						else
+						{
+							C64Control::SetHighROM();
+						}
 						C64Control::UpdateLatch();
 						if (readDelayMicroSeconds > 0)
 						{
@@ -1721,6 +2352,7 @@ int main(int argc, char** argv)
 						}
 						gotNow = (unsigned char)GetInputByte();
 						C64Control::ClearLowROM();
+						C64Control::ClearHighROM();
 						C64Control::UpdateLatch();
 						progressiveDelay++;
 					}
@@ -1728,11 +2360,145 @@ int main(int argc, char** argv)
 				}
 
 				fwrite(bankData, sizeof(bankData[0]), sizeof(bankData), fp);
+				}
 				//		printf("\nBank done\n");
 			}
 			fclose(fp);
 			printf("maxDelayNeeded = %d\n", maxDelayNeeded);
 
+			InterfaceControl::ClearLED2();
+			InterfaceControl::UpdateLatch();
+
+			continue;
+		}
+
+		// --verify: every used slot against the file followed by $ff, without files of the reads. A byte that differs is
+		// read again the way --read does it, so only what the flash really holds counts as wrong.
+		if (strcasecmp(argv[argPos], "--verify") == 0)
+		{
+			argPos++;
+			if (argPos + 1 >= argc)
+			{
+				printf("--verify needs the number of banks and the file\n");
+				sExitCode = 1;
+				break;
+			}
+			int numBanks = std::stoi(argv[argPos], nullptr, 0);
+			argPos++;
+			const char* filename = argv[argPos];
+			argPos++;
+			std::vector<unsigned char> image;
+			if (numBanks < 1 || !LoadVerifyFile(filename, (size_t) numBanks * sizeof(bankData), image))
+			{
+				if (numBanks < 1)
+				{
+					printf("--verify needs at least 1 bank\n");
+				}
+				sExitCode = 1;
+				continue;
+			}
+			InterfaceControl::SetLED2();
+			InterfaceControl::UpdateLatch();
+
+			// With the time since the start: the time of what came before (erase, write), for time_flash.sh
+			printf("Verifying %d banks, %f seconds after the start...\n", numBanks,
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+			for (int slot : VerifySlots())
+			{
+				InterfaceControl::SetActiveSlot(slot);
+				InterfaceControl::UpdateLatch();
+				size_t wrong = 0, first = 0, secondReads = 0;
+				for (int bank = 0; bank < numBanks; bank++)
+				{
+					SetDataIO1(0, bank);
+					SetDataIO2(bank >> 8);
+					ReadBankRomlLow(bankData);
+					const unsigned char* expected = image.data() + (size_t) bank * sizeof(bankData);
+					if (memcmp(bankData, expected, sizeof(bankData)) == 0)
+					{
+						continue;
+					}
+					for (int address = 0; address < (int) sizeof(bankData); address++)
+					{
+						if (bankData[address] == expected[address])
+						{
+							continue;
+						}
+						// A slot with 16 wrong bytes is wrong: the rest of what differs is counted as it was read (with
+						// another image in the flash the second reads of 1 MB took 4 s for each slot)
+						if (wrong < 16 && ReadByteRomlTwice(address) == expected[address])
+						{
+							secondReads++;
+							continue;
+						}
+						if (!wrong)
+						{
+							first = (size_t) bank * sizeof(bankData) + address;
+						}
+						wrong++;
+					}
+				}
+				PrintVerifyResult("Verify", slot, wrong, first, secondReads);
+			}
+			InterfaceControl::SetActiveSlot(theActiveSlot);
+			InterfaceControl::ClearLED2();
+			InterfaceControl::UpdateLatch();
+
+			continue;
+		}
+
+		// --verifyserial: the serial EEPROM of every used slot against the file followed by $ff
+		if (strcasecmp(argv[argPos], "--verifyserial") == 0)
+		{
+			argPos++;
+			if (argPos >= argc)
+			{
+				printf("--verifyserial needs the file\n");
+				sExitCode = 1;
+				break;
+			}
+			const char* filename = argv[argPos];
+			argPos++;
+			std::vector<unsigned char> image;
+			const size_t size = (size_t) 2 << kSerialEEPROM_AddressBits;
+			if (!LoadVerifyFile(filename, size, image))
+			{
+				sExitCode = 1;
+				continue;
+			}
+			InterfaceControl::SetLED2();
+			InterfaceControl::UpdateLatch();
+
+			printf("Verifying serial...\n");
+			for (int slot : VerifySlots())
+			{
+				InterfaceControl::SetActiveSlot(slot);
+				InterfaceControl::UpdateLatch();
+
+				SerialEEPROM_Init();
+				// Reset instruction, start bit, read command from address 0 on, the dummy bit: as --readserial
+				SerialEEPROM_Reset();
+				SerialEEPROM_SendBit(1);
+				SerialEEPROM_SendBit(1);
+				SerialEEPROM_SendBit(0);
+				SerialEEPROM_SendAddress(0);
+				SerialEEPROM_DoClock();
+
+				size_t wrong = 0, first = 0;
+				for (size_t i = 0; i < size; i++)
+				{
+					if (SerialEEPROM_ReadByte() != image[i])
+					{
+						if (!wrong)
+						{
+							first = i;
+						}
+						wrong++;
+					}
+				}
+				PrintVerifyResult("Verify serial", slot, wrong, first, 0);
+			}
+			InterfaceControl::SetActiveSlot(theActiveSlot);
 			InterfaceControl::ClearLED2();
 			InterfaceControl::UpdateLatch();
 
@@ -2115,6 +2881,122 @@ int main(int argc, char** argv)
 
 		// The PGM jumper must be set when PiCartTool resets the IDE64 (at the start of this option) and removed before
 		// the flash can be seen, so it waits for the button. --ide64nowait leaves this out (the jumper is handled otherwise).
+		if (strcasecmp(argv[argPos], "--rrdotclock") == 0)
+		{
+			argPos++;
+			sRrDotClocks = std::stoi(argv[argPos], nullptr, 0);
+			argPos++;
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--proberr") == 0)
+		{
+			argPos++;
+			if (!RrProbe())
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--rrnetid") == 0)
+		{
+			argPos++;
+			if (!RrNetID())
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--rrid") == 0)
+		{
+			argPos++;
+			if (!RrID())
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--readrr") == 0)
+		{
+			argPos++;
+			if (!RrRead(argv[argPos]))
+			{
+				sExitCode = 1;
+			}
+			argPos++;
+			continue;
+		}
+
+		if (strcasecmp(argv[argPos], "--readrrnet") == 0)
+		{
+			argPos++;
+			if (!RrNetRead(argv[argPos]))
+			{
+				sExitCode = 1;
+			}
+			argPos++;
+			continue;
+		}
+
+		// --writerr <file> [upper|lower]
+		if (strcasecmp(argv[argPos], "--writerr") == 0)
+		{
+			argPos++;
+			const char* file = argv[argPos++];
+			const char* which = nullptr;
+			if (argPos < argc && (strcasecmp(argv[argPos], "upper") == 0 || strcasecmp(argv[argPos], "lower") == 0))
+			{
+				which = argv[argPos++];
+			}
+			if (!RrWriteImage(file, which))
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
+		// --setrrnetmac <mac> [ip]
+		if (strcasecmp(argv[argPos], "--setrrnetmac") == 0)
+		{
+			argPos++;
+			const char* mac = argv[argPos++];
+			const char* ip = nullptr;
+			if (argPos < argc && argv[argPos][0] != '-' && strchr(argv[argPos], '.'))
+			{
+				ip = argv[argPos++];
+			}
+			if (!RrNetSetMac(mac, ip))
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
+		// --writerrnet <file> [filemac | <MAC>]
+		if (strcasecmp(argv[argPos], "--writerrnet") == 0)
+		{
+			argPos++;
+			const char* file = argv[argPos++];
+			bool fileMac = argPos < argc && strcasecmp(argv[argPos], "filemac") == 0;
+			const char* mac = nullptr;
+			if (fileMac)
+			{
+				argPos++;
+			}
+			else if (argPos < argc && argv[argPos][0] != '-' && strchr(argv[argPos], ':'))
+			{
+				mac = argv[argPos++];
+			}
+			if (!RrNetWriteRom(file, fileMac, mac))
+			{
+				sExitCode = 1;
+			}
+			continue;
+		}
+
 		// --swapide64 [backup]: swaps the two IDEDOS halves of a 128 KB flash, after saving it. Without a file name (the
 		// next argument is missing or an option) the backup is ide64_backup_<date>_<time>.bin in the current directory.
 		// The PGM jumper as with --writeide64, --swapide64nowait does not wait for the button.
@@ -2269,12 +3151,6 @@ int main(int argc, char** argv)
 			}
 			EF3Extract(image, folder);
 
-			continue;
-		}
-
-		if (strcasecmp(argv[argPos], "--loop") == 0 || strcasecmp(argv[argPos], "-l") == 0)
-		{
-			argPos = 1;
 			continue;
 		}
 
@@ -2496,6 +3372,12 @@ int main(int argc, char** argv)
 			argPos++;
 			fp = fopen(argv[argPos], "wb");
 			argPos++;
+			if (fp == 0)
+			{
+				printf("Error writing output file\n");
+				sExitCode = 1;
+				continue;
+			}
 
 			InterfaceControl::SetLED2();
 			InterfaceControl::UpdateLatch();
@@ -2616,39 +3498,6 @@ int main(int argc, char** argv)
 			continue;
 		}
 
-		if (strcasecmp(argv[argPos], "--slots") == 0 || strcasecmp(argv[argPos], "-s") == 0)
-		{
-			argPos++;
-			int count = std::stoi(argv[argPos], nullptr, 0);
-			argPos++;
-			if (count < 1 || count > 5)
-			{
-				printf("--slots needs 1 to 5\n");
-				sExitCode = 1;
-				break;
-			}
-			SetSlotCount(count);
-
-			continue;
-		}
-
-		// --slotlist 1,3,5: only these programmer slots are used, for example with cartridges in a case that do not
-		// fit next to each other. All slots still get every write; erasing and the data polling wait only for these.
-		if (strcasecmp(argv[argPos], "--slotlist") == 0)
-		{
-			argPos++;
-			if (argPos >= argc || !SetSlotList(argv[argPos]))
-			{
-				printf("--slotlist needs a list of the slots 1 to 5, for example 1,3,5\n");
-				sExitCode = 1;
-				break;
-			}
-			argPos++;
-			printf("Programmer slots used: %s\n", UsedSlotsText().c_str());
-
-			continue;
-		}
-
 		if (strcasecmp(argv[argPos], "--eraseserial") == 0 || strcasecmp(argv[argPos], "-es") == 0)
 		{
 			bool gotError = false;
@@ -2708,15 +3557,20 @@ int main(int argc, char** argv)
 			if (fp == 0)
 			{
 				printf("Error reading input file\n");
+				sExitCode = 1;
 				continue;
 			}
 
+			// An odd number of bytes: the last word gets $ff as its second byte, not what the buffer held before
+			memset(bankData, 0xff, sizeof(bankData));
 			size_t numBytes = fread(bankData, sizeof(bankData[0]), sizeof(bankData), fp);
 			fclose(fp);
 
 			if (numBytes == 0)
 			{
-				break;
+				printf("The input file is empty\n");
+				sExitCode = 1;
+				continue;
 			}
 
 			printf("Got bytes %d\n", numBytes);
@@ -2769,23 +3623,13 @@ int main(int argc, char** argv)
 			continue;
 		}
 
-		if (strcasecmp(argv[argPos], "--activeslot") == 0 || strcasecmp(argv[argPos], "-as") == 0)
-		{
-			argPos++;
-			theActiveSlot = std::stoi(argv[argPos], nullptr, 0);
-			argPos++;
-
-			continue;
-		}
-
 
 		printf("Unknown argument: %s (PiCartTool --help shows the options)\n", argv[argPos]);
 		argPos++;
 	}
 
-	// Final power off
-	InterfaceControl::ClearRelay1();
-	InterfaceControl::UpdateLatch();
+	// Final power off, all lines of the slots low
+	PowerOffCartridges();
 
 	auto end = std::chrono::steady_clock::now();
 

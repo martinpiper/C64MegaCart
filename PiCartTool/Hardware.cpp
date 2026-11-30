@@ -1,6 +1,5 @@
 #include <wiringPi.h>
 #include <algorithm>
-#include <atomic>
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
@@ -11,7 +10,9 @@
 // Read at once, D0 (read first) still showed the level before in about a fifth of the bytes.
 static const long kDataBusSettleNanoseconds = 200;
 
-static volatile std::atomic<int> sCachedSignals[28];
+// The levels last written to the output pins (-1: unknown). Only the main thread writes the pins, so a plain int does
+// (it was std::atomic, whose sequentially consistent stores cost a barrier each)
+static int sCachedSignals[28];
 
 // --gpiofast: the data pins D0..7 (GPIO 0-7) are read with one access of the level register, the output byte (GPIO 8-15)
 // is written with one access of the set and one of the clear register, instead of 8 calls of digitalRead()/digitalWrite().
@@ -292,8 +293,26 @@ void SetOutputByte(int value)
 	}
 }
 
+// --latchpulse <writes>: with --gpiofast the latch clock is made with that many writes of the clear register and one of
+// the set register (0: four calls of digitalWrite() for LOW and one for HIGH, as before). The writes to the GPIO block
+// reach the pins in order, so the output byte is there before the clock falls, and the low time is the time the bus needs
+// for the writes. On the Pi Zero 2W of piper1 and piper2: 3 writes lost data (an EasyFlash 1, 5 Megabyters), 4 did not;
+// 16, the default, is four times that: with 8 the ROMH flash ID of an EasyFlash 1 read wrong in 10 of 20 runs on piper1
+// (2026-11-27), with 10, 12 and 16 in none. Without mapped registers (--gpioslow) as before.
+int latchPulseWrites = 16;
+
 void WriteLatch(int latch)
 {
+	if (latchPulseWrites > 0 && UseRegisters())
+	{
+		const unsigned int mask = 1u << (16 + latch);
+		for (int i = 0; i < latchPulseWrites; i++)
+		{
+			*sClearRegister = mask;
+		}
+		*sSetRegister = mask;
+		return;
+	}
 	// The latch takes the output byte with the rising edge. The four writes of LOW make the pulse long enough,
 	// they stay calls of digitalWrite() so the pulse is as long as before, also with --gpiofast.
 	digitalWrite(16 + latch, LOW);
@@ -320,6 +339,32 @@ static double NanosecondsSince(const timespec& start)
 
 // --gpiotest: measures the GPIO accesses with and without --gpiofast and checks that both give the same levels.
 // Only the output byte (GPIO 8-15) changes, no latch takes it, so the programmer and the cartridges stay as they are.
+// Whether the programmer is at the GPIO pins: on the programmer D0-D7 (GPIO 0-7) have pull-ups (the BSS138 level
+// shifters, 10k), so they stay high with the pull-down of the Pi (about 50k), as long as nothing drives the data bus.
+// A pin that follows both the pull-up and the pull-down of the Pi is open: no programmer, or a loose cable. Returns the
+// mask of these pins (0: all 8 driven, 0xff: no programmer). The pulls are off again afterwards, as HardwareInit() sets them.
+int FloatingDataPins(void)
+{
+	int high = 0, low = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		pullUpDnControl(i, PUD_UP);
+	}
+	delay(1);
+	for (int i = 0; i < 8; i++)
+	{
+		high |= digitalRead(i) ? (1 << i) : 0;
+		pullUpDnControl(i, PUD_DOWN);
+	}
+	delay(1);
+	for (int i = 0; i < 8; i++)
+	{
+		low |= digitalRead(i) ? 0 : (1 << i);
+		pullUpDnControl(i, PUD_OFF);
+	}
+	return high & low;
+}
+
 void GpioTest(int iterations)
 {
 	if (iterations < 1)

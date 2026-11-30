@@ -33,7 +33,8 @@ void SendChipCommandProgram(void);
 void SendChipCommandUnlockBypass(void);
 void SendChipCommandUnlockBypassReset(void);
 void PerformCartridgeWriteCycle(void);
-void WaitForStatusRegisterEqual(int waitFor);
+// False when the status register does not read waitFor within 4 minutes
+bool WaitForStatusRegisterEqual(int waitFor);
 
 
 extern int kSerialEEPROM_DataOut;

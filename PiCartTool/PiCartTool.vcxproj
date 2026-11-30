@@ -82,6 +82,8 @@
     <ClCompile Include="IDE64.cpp" />
     <ClCompile Include="EasyFlash1.cpp" />
     <ClCompile Include="EFRam.cpp" />
+    <ClCompile Include="RetroReplay.cpp" />
+    <ClCompile Include="RRNetMK3.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="ProgrammerHardware.cpp" />
   </ItemGroup>
@@ -105,6 +107,8 @@
     <ClInclude Include="IDE64.h" />
     <ClInclude Include="EasyFlash1.h" />
     <ClInclude Include="EFRam.h" />
+    <ClInclude Include="RetroReplay.h" />
+    <ClInclude Include="RRNetMK3.h" />
     <ClInclude Include="ProgrammerHardware.h" />
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">

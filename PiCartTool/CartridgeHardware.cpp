@@ -216,10 +216,7 @@ void PerformCartridgeWriteCycle(void)
 		C64Control::SetRead();
 		C64Control::UpdateLatch();
 		C64Control::ToggleDotClock();
-		C64Control::ClearDataLatchOut();
-		C64Control::UpdateLatch();
-
-		C64Control::ClearFlashWrite();
+		// The flash write and the data output are off now; a second latch update with the same value came here
 		C64Control::ClearDataLatchOut();
 		C64Control::UpdateLatch();
 	}
@@ -237,22 +234,41 @@ void PerformCartridgeWriteCycle(void)
 	}
 }
 
-void WaitForStatusRegisterEqual(int waitFor)
+// Waits until the status register of the selected slot (ROML at the address on the bus) reads waitFor, $ff after an
+// erase. It polls every 5 ms and returns with the first read that fits. Before, it polled every 251 ms and waited
+// 250 ms after the last poll as well: with 5 slots a chip erase took 1.0 to 1.3 s longer than the chips needed
+// (5 Megabyters 7.3 s instead of 6.0 s, 5 Gmod2 5.0 s instead of 4.0 s). The status is printed for the first poll,
+// then every 250 ms and at the end. After 4 minutes it gives up (the chip erase of the M29F160 takes up to 120 s):
+// an empty or dead slot made it wait for ever.
+bool WaitForStatusRegisterEqual(int waitFor)
 {
+	const int kPollMilliseconds = 5;
+	const int kPollsPerPrint = 250 / kPollMilliseconds;
+	const int kTimeoutSeconds = 240;
+	const int kMaxPolls = kTimeoutSeconds * 1000 / kPollMilliseconds;
 	int statusRegister = 0;
-	int iterations = 0;
-	do
+	for (int iterations = 0; iterations < kMaxPolls; iterations++)
 	{
 		C64Control::SetLowROM();
 		C64Control::UpdateLatch();
 		delay(1);	// Certainly more than the 20ns for a bus read
 		statusRegister = GetInputByte();
 		int ryby = digitalRead(27);
-		printf("statusRegister $%x RYBY %d iterations %d\n", statusRegister, ryby, iterations++);
 		C64Control::ClearLowROM();
 		C64Control::UpdateLatch();
-		delay(250);
-	} while (statusRegister != waitFor);
+		bool done = statusRegister == waitFor;
+		if (done || iterations % kPollsPerPrint == 0)
+		{
+			printf("statusRegister $%x RYBY %d iterations %d\n", statusRegister, ryby, iterations);
+		}
+		if (done)
+		{
+			return true;
+		}
+		delay(kPollMilliseconds - 1);
+	}
+	printf("The status register is still $%x after %d seconds\n", statusRegister, kTimeoutSeconds);
+	return false;
 }
 
 

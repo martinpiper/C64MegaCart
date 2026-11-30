@@ -243,10 +243,50 @@ namespace InterfaceControl
 	const int kLED2 = 0b01000000;
 	const int kRelay1 = 0b10000000;
 
+	// The relay as it was last written to the latch, when it was switched off, and when it was switched on after it
+	// had been off for longer than kRelayGlitchNanoseconds (CLOCK_MONOTONIC): for WaitForCartridgePower()
+	const long long kRelayGlitchNanoseconds = 200 * 1000;
+	static bool sRelayWritten = false;
+	static bool sPowerOnKnown = false;
+	static timespec sRelayOffAt, sPowerOnAt;
+
+	static long long NanosecondsBetween(const timespec& from, const timespec& to)
+	{
+		return (to.tv_sec - from.tv_sec) * 1000000000LL + (to.tv_nsec - from.tv_nsec);
+	}
+
 	void UpdateLatch(void)
 	{
+		bool relay = (sLatchStates[kLatch] & kRelay1) != 0;
+		if (relay != sRelayWritten)
+		{
+			// Only when the relay bit changes, so the slot selects of the data polling cost nothing
+			timespec now;
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			if (!relay)
+			{
+				sRelayOffAt = now;
+			}
+			else if (!sPowerOnKnown || NanosecondsBetween(sRelayOffAt, now) > kRelayGlitchNanoseconds)
+			{
+				sPowerOnAt = now;
+				sPowerOnKnown = true;
+			}
+			sRelayWritten = relay;
+		}
 		SetOutputByte(sLatchStates[kLatch]);
 		WriteLatch(kLatch);
+	}
+
+	long long NanosecondsSincePowerOn(void)
+	{
+		if (!sPowerOnKnown || !sRelayWritten)
+		{
+			return 0;
+		}
+		timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		return NanosecondsBetween(sPowerOnAt, now);
 	}
 
 	// Note active low logic
@@ -331,6 +371,42 @@ void InitCartTool(void)
 
 	InterfaceControl::ClearReset();
 	InterfaceControl::UpdateLatch();
+}
+
+void PowerOffCartridges(void)
+{
+	InterfaceControl::ClearRelay1();
+	InterfaceControl::ClearLED0();
+	InterfaceControl::ClearLED1();
+	InterfaceControl::ClearLED2();
+	InterfaceControl::UpdateLatch();
+	delay(20);	// the relay opens (G6L: a few ms), the cartridge loses its power before the lines change
+	// PHI2 low first: no write cycle while the other lines go low
+	C64Control::ClearPHI2();
+	C64Control::ClearDataLatchOut();
+	C64Control::ClearFlashWrite();
+	C64Control::UpdateLatch();
+	DataLatchOut::SetAddress(0);
+	DataLatchOut::SetData(0);
+	// The select lines (active low) and R/W low, the reset active (low)
+	C64Control::SetIO1();
+	C64Control::SetIO2();
+	C64Control::SetLowROM();
+	C64Control::SetHighROM();
+	C64Control::SetWrite();
+	C64Control::UpdateLatch();
+	InterfaceControl::SetReset();
+	InterfaceControl::UpdateLatch();
+}
+
+void WaitForCartridgePower(void)
+{
+	const long long kPowerOnNanoseconds = 100 * 1000000LL;
+	long long left = kPowerOnNanoseconds - InterfaceControl::NanosecondsSincePowerOn();
+	if (left > 0)
+	{
+		delay((unsigned int) ((left + 999999) / 1000000));
+	}
 }
 
 void SetDataIO1(int address, int data)
