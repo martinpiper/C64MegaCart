@@ -284,6 +284,12 @@ struct DetectID
 static const int kDetectBytes = 64;
 static const int kDetectMaxProgrammerSlots = 5;
 
+// The result of the last Detect() for --detectset, for each programmer slot: "" for an empty slot, the cartridge type
+// --detectset knows ("Megabyter", "Gmod2", "Gmod2 DIY", "C64MegaCart" with flash options; "EasyFlash 3", "EasyFlash 1",
+// "Retro Replay", "IDE64", "RR-Net MK3" with options of their own), or "other" (any other cartridge, one the detection
+// wrote into that is not an RR-Net MK3, or no result)
+static std::string sDetected[kDetectMaxProgrammerSlots];
+
 static void DetectReadROML(int programmerSlot, int count, unsigned char* data)
 {
 	EF3SelectProgrammerSlot(programmerSlot);
@@ -513,6 +519,10 @@ static bool DetectWriteBack(int programmerSlot, bool high, int address, int valu
 
 static void Detect(void)
 {
+	for (std::string& detected : sDetected)
+	{
+		detected = "other";
+	}
 	// Before anything else: without the programmer every slot would read as empty
 	const int floating = FloatingDataPins();
 	if (floating == 0xff)
@@ -1156,10 +1166,15 @@ static void Detect(void)
 		if (found[programmerSlot])
 		{
 			printf("%s (flash ID $%02x $%02x, %s)\n", found[programmerSlot]->type, found[programmerSlot]->manufacturer, found[programmerSlot]->device, found[programmerSlot]->chip);
+			sDetected[programmerSlot] = strncmp(found[programmerSlot]->type, "C64MegaCart", 11) == 0 ? "C64MegaCart" : found[programmerSlot]->type;
 		}
 		else if (reversedGmod2[programmerSlot])
 		{
 			const ReversedGmod2Chip& chip = *reversedGmod2[programmerSlot];
+			if (chip.shortCommands)
+			{
+				sDetected[programmerSlot] = "Gmod2 DIY";
+			}
 			printf("Gmod2 (DIY by Daniel Mantione, the data bus of the flash reversed: flash ID $%02x $%02x reversed, %s), %s\n", chip.manufacturer, chip.device, chip.name,
 				chip.shortCommands ? "write it with --cfwec --cfct 1 --cfrev --cfrdd 2" : "its flash needs the commands at $5555/$2aaa, which --cfct 1 does not send");
 		}
@@ -1170,25 +1185,30 @@ static void Detect(void)
 			if (id[0] == 0x01 && id[1] == 0x20)
 			{
 				printf("Retro Replay with the flash jumper set (flash ID $01 $20 in ROML and ROMH, Am29F010)\n");
+				sDetected[programmerSlot] = "Retro Replay";
 			}
 			else
 			{
 				printf("EasyFlash 1 or compatible (flash ID $%02x $%02x in ROML and ROMH, %s)\n", id[0], id[1], flashChip(id[0], id[1]));
+				sDetected[programmerSlot] = "EasyFlash 1";
 			}
 		}
 		else if (cs8900[programmerSlot])
 		{
 			printf("RR-Net MK3 or another card with a CS8900A at $de00 (product ID $630e at PacketPage $0000%s, --rrnetid shows more)\n",
 				g == 1 && e == 1 ? ", the ROM is off: flash jumper set?" : "");
+			sDetected[programmerSlot] = "RR-Net MK3";
 		}
 		else if (rrNetMac(programmerSlot, macHi, macLo))
 		{
 			printf("RR-Net MK3 (ROML ends with the MAC 28:CD:4C:FF:%02X:%02X and its check bytes), but its CS8900A does not answer (PacketPage $0000 reads $%04x, not $630e), --rrnetid shows more\n",
 				macHi, macLo, cs8900ID[programmerSlot]);
+			sDetected[programmerSlot] = "RR-Net MK3";
 		}
 		else if (ide64[programmerSlot])
 		{
 			printf("IDE64 V4.x ($DE32 reads $%02x, $DE60-$DEFF show the ROM, --ide64id shows more)\n", ide64Status[programmerSlot]);
+			sDetected[programmerSlot] = "IDE64";
 		}
 		else if (isGmod3(programmerSlot))
 		{
@@ -1316,6 +1336,7 @@ static void Detect(void)
 		else if (allEmpty && io1Open && g == 1 && e == 1)
 		{
 			printf("empty\n");
+			sDetected[programmerSlot] = "";
 		}
 		else if (allEmpty && io1Open)
 		{
@@ -1385,6 +1406,10 @@ static void Detect(void)
 		if (count == 0)
 		{
 			continue;
+		}
+		if (sDetected[programmerSlot] != "RR-Net MK3")   // an EEPROM or RAM, not the flash its type says
+		{
+			sDetected[programmerSlot] = "other";
 		}
 		std::string where;
 		for (int high = 0; high < 2; high++)
@@ -3039,6 +3064,89 @@ int main(int argc, char** argv)
 		{
 			argPos++;
 			Detect();
+			continue;
+		}
+
+		// --detectset: --detect, then the options of the flash cartridge type found and the slot list of the slots that
+		// hold one, so "--detectset --erase --write game.bin" is enough. Every write goes to all programmer slots, so
+		// all cartridges must be of the same type; otherwise, or with no flash cartridge, it stops (exit code 1).
+		if (strcasecmp(argv[argPos], "--detectset") == 0)
+		{
+			argPos++;
+			Detect();
+			std::string type, slots, others;
+			bool mixed = false;
+			for (int slot = 0; slot < kDetectMaxProgrammerSlots; slot++)
+			{
+				const std::string& detected = sDetected[slot];
+				if (detected.empty())
+				{
+					continue;
+				}
+				if (detected == "other")
+				{
+					others += (others.empty() ? "" : ", ") + std::to_string(slot + 1);
+					continue;
+				}
+				mixed = mixed || (!type.empty() && type != detected);
+				type = type.empty() ? detected : type;
+				slots += (slots.empty() ? "" : ",") + std::to_string(slot + 1);
+			}
+			if (!others.empty() || mixed || type.empty())
+			{
+				printf("--detectset: %s, nothing is set\n", !others.empty() ? ("programmer slot " + others + " holds a cartridge whose flash options are not known (see above)").c_str() :
+					mixed ? "the programmer slots hold cartridges of different types, but every write goes to all slots" : "no cartridge found");
+				sExitCode = 1;
+				break;
+			}
+			// The options as the scripts of the cartridge types use them, all of them set (also the defaults)
+			std::string options;
+			flashWriteCommandIsHiROM = true;
+			flashWriteToggleDotClockIterations = 0;
+			RegisterDelayMicroSeconds = 0;
+			flashWriteCommandExtraClocking = false;
+			flashChipType = M29F160;
+			flashCommandsReversed = false;
+			flashUnlockBypass = false;
+			readDelayMicroSeconds = 0;
+			latchPulseWrites = 16;
+			if (type == "Megabyter")
+			{
+				// The faster values of the scripts (--cfwdci 2 --crdms 0, the unlock bypass); --latchpulse 8: the
+				// Megabyter reads right from 4 on
+				flashWriteCommandIsHiROM = false;
+				flashWriteToggleDotClockIterations = 2;
+				flashWriteCommandExtraClocking = true;
+				flashUnlockBypass = true;
+				latchPulseWrites = 8;
+				options = "--cfwcl --cfwdci 2 --crdms 0 --cfwec --cfub --latchpulse 8";
+			}
+			else if (type == "Gmod2")
+			{
+				flashWriteCommandExtraClocking = true;
+				flashChipType = M29F040;
+				latchPulseWrites = 8;
+				options = "--cfwec --cfct 1 --latchpulse 8";
+			}
+			else if (type == "Gmod2 DIY")
+			{
+				flashWriteCommandExtraClocking = true;
+				flashChipType = M29F040;
+				flashCommandsReversed = true;
+				readDelayMicroSeconds = 2;
+				options = "--cfwec --cfct 1 --cfrev --cfrdd 2";
+			}
+			else if (type == "C64MegaCart")
+			{
+				options = "(the defaults: --cfwch --cfwdci 0 --crdms 0 --cfwnec)";
+			}
+			else
+			{
+				options = "(no flash options: the " + type + " has options of its own, --erase and --write are not for it)";
+			}
+			SetSlotList(slots.c_str());
+			theActiveSlot = slots[0] - '1';
+			printf("--detectset: %s in programmer slot%s %s: --slotlist %s %s\n", type.c_str(), slots.size() > 1 ? "s" : "", slots.c_str(), slots.c_str(), options.c_str());
 			continue;
 		}
 
