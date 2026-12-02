@@ -46,6 +46,8 @@ class Action:
     pgm: bool = False         # IDE64: the PGM jumper must be set before the start
     teensy: bool = False      # TeensyROM: the program button of the Teensy must be pressed after the start
     rr: bool = False          # Retro Replay: the flash jumper and the bank jumper must be set before the start
+    kff: int = 0              # Kung Fu Flash 1 or 2: BOOT0 must be set before the start and removed at the button
+    after: Tuple[str, ...] = ()   # more PiCartTool words after the --run (Kung Fu Flash: --waitbutton, --run <check>)
     run: str = ""             # no option of its own: the command for --run (power on), {0} {1} the values (quoted)
 
     @property
@@ -198,10 +200,14 @@ TEENSY_TEXT = ("After the start press the white program button on the Teensy mod
 # Kung Fu Flash and Kung Fu Flash 2 in DFU mode (BOOT0 to +3.3V: J4 on the first one, J1 on the second), with dfu-util.
 # The STM32 bootloader shows up as 0483:df11; the first Kung Fu Flash gets its power from the slot (--run), the second
 # one from USB as well. A hangup does not stop a write (trap HUP), Stop (Ctrl-C) still works. ({{ }}: str.format)
-KFF_DFU = ('t=0; until lsusb -d 0483:df11 > /dev/null; do t=$((t + 1)); if [ $t -ge 10 ]; then '
+# It waits until dfu-util lists it, not only lsusb: on piper1 (2026-12-01) it did not show up in 2 of 5 power ons
+# (dmesg: a new device without its strings), the next power on worked.
+KFF_DFU = ('t=0; until dfu-util -l 2>/dev/null | grep -qi "0483:df11"; do t=$((t + 1)); if [ $t -ge 20 ]; then '
            'echo "No STM32 bootloader in DFU mode (USB 0483:df11) after 10 s: BOOT0 is not set to +3.3V (Kung Fu Flash: '
-           'J4, Kung Fu Flash 2: J1), or the USB cable is missing. Nothing was read or written"; exit 1; fi; sleep 1; '
-           'done; echo "STM32 bootloader in DFU mode found:"; dfu-util -l 2>/dev/null | grep -i "0483:df11" | head -2')
+           'J4, Kung Fu Flash 2: J1), or the USB cable is missing. It also happens now and then with BOOT0 set (the '
+           'Kung Fu Flash does not show up over USB after the power on): start again. Nothing was read or written"; '
+           'exit 1; fi; sleep 0.5; done; echo "STM32 bootloader in DFU mode found:"; '
+           'dfu-util -l 2>/dev/null | grep -i "0483:df11" | head -2')
 KFF_CHECK = 'trap "" HUP; ' + KFF_DFU
 # Reads the first 128 KB of the STM32 flash (the whole firmware of both: 64 KB on the first one, 128 KB on the second)
 KFF_BACKUP = ('trap "" HUP; f={0}; if [ -e "$f" ]; then echo "$f is there already, choose another file name"; exit 1; '
@@ -217,16 +223,49 @@ def kff_flash(major: int, size: int) -> str:
             'echo "$f: $(strings -n 8 "$f" | grep -m1 "KUNG FU FLASH V")"; '
             % (size, major, major, size) + KFF_DFU +
             '; back=$(mktemp -u); dfu-util -a 0 -s 0x08000000 -D "$f" && dfu-util -a 0 -s 0x08000000:$n -U "$back" '
-            '> /dev/null && cmp -s "$f" "$back" && echo "Written and read back the same as $f. Now remove the BOOT0 jumper and switch '
-            'it off and on (the Kung Fu Flash 2: unplug USB)."; r=$?; rm -f "$back"; '
-            'if [ $r != 0 ]; then echo "Writing or the check failed (exit $r): write it again, it stays in DFU mode '
-            'while BOOT0 is set"; fi; exit $r')
+            '> /dev/null && cmp -s "$f" "$back" && echo "Written and read back the same as $f." && echo "' + KFF_REMOVE[major] + '"; '
+            'r=$?; rm -f "$back"; '
+            'if [ $r != 0 ]; then echo "Writing or the check failed (exit $r): leave BOOT0 set, press Stop and write it '
+            'again, it stays in DFU mode while BOOT0 is set"; fi; exit $r')
 
 
+# After the write PiCartTool switches the power off and waits for the button (--waitbutton, the LED blinks); then the
+# Kung Fu Flash must start without BOOT0 as "Kung Fu Flash" (0483:5740), as on piper1 on 2026-12-01
+KFF_REMOVE = {
+    1: "Remove the BOOT0 jumper (J4) now, then press the button on the programmer (its LED blinks): the power goes "
+       "on again and it is checked that the Kung Fu Flash starts.",
+    2: "Remove the BOOT0 jumper (J1) now, unplug the USB cable of the Kung Fu Flash 2 and plug it in again (USB powers "
+       "it), then press the button on the programmer (its LED blinks): it is checked that it starts.",
+}
+KFF_STARTED = ('trap "" HUP; t=0; until lsusb -d 0483:5740 > /dev/null; do t=$((t + 1)); if [ $t -ge 20 ]; then '
+               'if lsusb -d 0483:df11 > /dev/null; then echo "Still in DFU mode after 10 s: BOOT0 is still set. Remove '
+               'it, switch it off and on (Kung Fu Flash 2: unplug USB) and run DFU mode check or Started check"; '
+               'else echo "No Kung Fu Flash over USB (0483:5740) after 10 s: check it on a C64"; fi; exit 1; fi; '
+               'sleep 0.5; done; p=$(for d in /sys/bus/usb/devices/*; do [ "$(cat $d/idVendor 2>/dev/null)" = 0483 ] && '
+               '[ "$(cat $d/idProduct)" = 5740 ] && cat $d/product; done | head -1); '
+               'echo "Started without BOOT0: $p (USB 0483:5740). The new version is shown by its launcher on the C64."')
+KFF_AFTER = ("--waitbutton", "--run", KFF_STARTED)
 KFF_FLASH1 = kff_flash(1, 65536)
 KFF_FLASH2 = kff_flash(2, 131072)
 KFF_TEXT = ("Set BOOT0 to +3.3V before the start: Kung Fu Flash on J4 (J1 open, the power comes from the slot), Kung Fu "
             "Flash 2 on J1. The Kung Fu Flash goes into the programmer alone (it disturbs the other slots).")
+# The steps of Flash firmware, as for the PGM jumper of the IDE64: shown before the start and in the window of the run
+KFF_STEPS = {
+    1: ("1. Switched off (D5 dark): BOOT0 to +3.3V on J4, J1 open, the Kung Fu Flash alone in the programmer, USB to "
+        "the Pi.\n2. Start: the power goes on, the firmware is written, read back and compared.\n3. When the LED of the "
+        "programmer blinks (the power is off): remove the BOOT0 jumper, then press the button.\n4. The power goes on "
+        "again: it is checked that the Kung Fu Flash starts without BOOT0."),
+    2: ("1. BOOT0 to +3.3V on J1, the Kung Fu Flash 2 alone in the programmer, USB to the Pi (plug USB in after "
+        "the jumper: USB powers it).\n2. Start: the firmware is written, read back and compared.\n3. When the LED of "
+        "the programmer blinks: remove the BOOT0 jumper, unplug USB and plug it in again, then press the button.\n"
+        "4. It is checked that the Kung Fu Flash 2 starts without BOOT0."),
+}
+# The lines of the run that the window of Flash firmware follows
+KFF_FOUND = "STM32 bootloader in DFU mode found"
+KFF_WRITTEN = "Written and read back the same as"
+KFF_BUTTON = "Waiting for button"
+KFF_OK = "Started without BOOT0"
+
 
 # Turbo Chameleon 64 (V1 and V2) over USB with chacocmd (chameleon.py, cartridges/turbochameleon64/README.md). It has its
 # own power and is not in a programmer slot; --run is only the way the GUI runs a command as root on the Pi (the power of
@@ -574,15 +613,20 @@ ACTIONS: List[Action] = [
                 "version in it. " + KFF_TEXT, run=KFF_BACKUP),
     Action("--run", "Flash firmware v1 (.upd)", "Kung Fu Flash", (KUNGFU,), [Arg("Firmware (KungFuFlash_v1.xx.upd)", INFILE)],
            help="Writes a firmware v1.xx (64 KB, codeberg.org/KimJorgensen/KungFuFlash/releases) in DFU mode with "
-                "dfu-util, reads it back and compares it. A file of another version or size is refused. " + KFF_TEXT,
+                "dfu-util, reads it back and compares it, then waits for the button while BOOT0 is removed and checks "
+                "that it starts. A file of another version or size is refused. " + KFF_TEXT,
            danger="The firmware of the Kung Fu Flash is written. While BOOT0 is set it starts in DFU mode again, so a "
-                  "failed write can be repeated. Read a backup first.", run=KFF_FLASH1),
+                  "failed write can be repeated. Read a backup first.", run=KFF_FLASH1, kff=1, after=KFF_AFTER),
     Action("--run", "Flash firmware v2 (.upd)", "Kung Fu Flash", (KUNGFU2,), [Arg("Firmware (KungFuFlash_v2.xx.upd)", INFILE)],
            help="Writes a firmware v2.xx (128 KB, codeberg.org/KimJorgensen/KungFuFlash2/releases) in DFU mode with "
-                "dfu-util, reads it back and compares it. A file of another version or size is refused (v1.xx is for "
-                "the first Kung Fu Flash). " + KFF_TEXT,
+                "dfu-util, reads it back and compares it, then waits for the button while BOOT0 is removed and checks "
+                "that it starts. A file of another version or size is refused (v1.xx is for the first Kung Fu Flash). "
+                + KFF_TEXT,
            danger="The firmware of the Kung Fu Flash 2 is written. While BOOT0 is set it starts in DFU mode again, so a "
-                  "failed write can be repeated. Read a backup first.", run=KFF_FLASH2),
+                  "failed write can be repeated. Read a backup first.", run=KFF_FLASH2, kff=2, after=KFF_AFTER),
+    Action("--run", "Started check (without BOOT0)", "Kung Fu Flash", (KUNGFU, KUNGFU2),
+           help="Switches the power on and waits up to 10 s for the Kung Fu Flash over USB (0483:5740), as it starts "
+                "without BOOT0; says so when it is still in DFU mode.", run=KFF_STARTED),
 
     # Turbo Chameleon 64 (V1 and V2) over USB with chacocmd, --run to run it as root on the Pi
     Action("--run", "Status and slots", "Turbo Chameleon", (CHAMELEON,),
@@ -757,7 +801,7 @@ def tokens(action: Action, values: List[str], repo: str = ".") -> List[str]:
     """The command line words of one action. An empty optional argument is left out. repo: the repository on the Pi,
     {repo} in the command of --run (chacocmd of the Turbo Chameleon)."""
     if action.run:
-        return ["--run", action.run.format(*[shlex.quote(v.strip()) for v in values], repo=shlex.quote(repo))]
+        return ["--run", action.run.format(*[shlex.quote(v.strip()) for v in values], repo=shlex.quote(repo))] + list(action.after)
     out = [action.flag]
     for arg, value in zip(action.args, values):
         v = value.strip()

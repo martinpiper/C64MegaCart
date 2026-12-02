@@ -100,6 +100,8 @@ def action_tooltip(action: o.Action) -> str:
         parts.append(html.escape(o.RR_TEXT))
     if action.teensy:
         parts.append(html.escape(o.TEENSY_TEXT))
+    if action.kff:
+        parts.append(html.escape(o.KFF_STEPS[action.kff]).replace("\n", "<br>"))
     if action.danger:
         parts.append("⚠ " + html.escape(action.danger))
     parts.append("<i>Double click: into the command</i>")
@@ -3008,6 +3010,13 @@ def teensy_version_text(output: str) -> str:
     return ""
 
 
+# The folder of cartridges/ where the file dialog of a file to write starts, by cartridge type. Each Kung Fu Flash has
+# its own firmware folder, so the firmware of the other model is not chosen (v1.xx and v2.xx are not interchangeable).
+CARTRIDGE_FOLDERS = {o.MEGABYTER: "megabyter", o.GMOD2: "gmod2", o.GMOD2DIY: "gmod2", o.EF3: "easyflash3",
+                     o.EF1: "easyflash1", o.RETROREPLAY: "retroreplay", o.IDE64: "ide64", o.RRNETMK3: "rrnet",
+                     o.TEENSYROM: "teensyrom", o.KUNGFU: "kungfuflash/firmware", o.KUNGFU2: "kungfuflash2/firmware"}
+
+
 class Step:
     """One entry of the command list: an action with its values, or raw arguments."""
 
@@ -3331,7 +3340,7 @@ class HostPanel(QWidget):
     def default_dir(self, arg: o.Arg) -> str:
         if arg.kind == o.INFILE:
             key = self.cart.currentData()
-            sub = {o.MEGABYTER: "megabyter", o.GMOD2: "gmod2", o.GMOD2DIY: "gmod2", o.EF3: "easyflash3", o.EF1: "easyflash1", o.RETROREPLAY: "retroreplay", o.IDE64: "ide64", o.RRNETMK3: "rrnet"}.get(key)
+            sub = CARTRIDGE_FOLDERS.get(key)
             if sub and self.place().cartridge:
                 return posixpath.join(self.repository(), "cartridges", sub)
             return self.repository()
@@ -3623,6 +3632,8 @@ class HostPanel(QWidget):
             text += "\n\n" + o.RR_TEXT
         if action.teensy:
             text += "\n\n" + o.TEENSY_TEXT
+        if action.kff:
+            text += "\n\n" + o.KFF_STEPS[action.kff]
         if action.danger:
             text += "\n\n⚠ " + action.danger
         self.help.setText(text)
@@ -3949,6 +3960,11 @@ class HostPanel(QWidget):
                     return False
             if a.pgm:
                 if QMessageBox.information(self, APP_NAME, o.PGM_TEXT + "\n\nIs the PGM jumper set?",
+                                           QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+                    return False
+            if a.kff:
+                if QMessageBox.information(self, APP_NAME, o.KFF_STEPS[a.kff] + "\n\nIs the BOOT0 jumper set (%s)?"
+                                           % ("J4" if a.kff == 1 else "J1"),
                                            QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
                     return False
         if any(s.action is None for s in steps) and any(any(x in s.raw for x in self.ERASES + ("--write",))
@@ -4633,11 +4649,16 @@ class HostPanel(QWidget):
 
         if teensy_run:
             self.teensy_progress_start()
+        kff_run = next((st.action.kff for st in steps if program is None and st.action is not None and st.action.kff), 0)
+        if kff_run:
+            self.kff_progress_start(kff_run)
 
         def done(result):
             self.running = False
             if teensy_run:
                 self.teensy_progress_end(result if not isinstance(result, Exception) else -1, "".join(collected))
+            if kff_run:
+                self.kff_progress_end(result if not isinstance(result, Exception) else -1, "".join(collected))
             self.run_timer.stop()
             elapsed = time.monotonic() - self.run_started
             if isinstance(result, Exception):
@@ -4842,6 +4863,67 @@ class HostPanel(QWidget):
         else:
             box.setIcon(QMessageBox.Warning)
             box.setText("The firmware update failed (exit %d), see the output below." % code)
+        box.show()
+        box.raise_()
+
+    # --- Kung Fu Flash firmware: a window that follows the run, as for the TeensyROM ---------------------------------
+    def kff_progress_start(self, model: int):
+        """A window that stays open while Flash firmware of a Kung Fu Flash runs: DFU mode found, written, the request
+        to remove BOOT0 and press the button, and whether it started without BOOT0."""
+        box = QMessageBox(QMessageBox.Information, APP_NAME, "Waiting for the STM32 bootloader in DFU mode (BOOT0 set)…",
+                          QMessageBox.Close, self)
+        box.setModal(False)
+        box.setWindowModality(Qt.NonModal)
+        self.kff_box, self.kff_seen, self.kff_model = box, "", model
+        self.bridge.output.connect(self.kff_progress_output)
+        box.show()
+
+    def kff_progress_text(self, seen: str) -> str:
+        """The text of the window for the output so far."""
+        if o.KFF_OK in seen:
+            return "Started without BOOT0."
+        if o.KFF_WRITTEN in seen and o.KFF_BUTTON in seen:
+            return "Written and read back right. The power is off now.\n\n" + o.KFF_REMOVE[self.kff_model]
+        if o.KFF_WRITTEN in seen:
+            return "Written and read back right."
+        if o.KFF_FOUND in seen:
+            return "Bootloader found: writing the firmware (about 10 s). Leave the power on and do not press Stop."
+        return "Waiting for the STM32 bootloader in DFU mode (BOOT0 set)…"
+
+    def kff_progress_output(self, text: str):
+        box = getattr(self, "kff_box", None)
+        if box is None:
+            return
+        self.kff_seen = (self.kff_seen + text)[-8000:]
+        box.setText(self.kff_progress_text(self.kff_seen))
+        if o.KFF_BUTTON in text and o.KFF_WRITTEN in self.kff_seen:
+            box.raise_()
+
+    def kff_progress_end(self, code: int, output: str):
+        box = getattr(self, "kff_box", None)
+        if box is None:
+            return
+        try:
+            self.bridge.output.disconnect(self.kff_progress_output)
+        except (RuntimeError, TypeError):
+            pass
+        self.kff_box = None
+        line = next((l for l in output.splitlines() if l.startswith(o.KFF_OK)), "")
+        if code == 0 and line:
+            box.setText("The firmware is written and read back right, and the Kung Fu Flash starts without BOOT0:\n\n"
+                        + line)
+        elif o.KFF_WRITTEN in output:
+            box.setIcon(QMessageBox.Warning)
+            box.setText("The firmware is written and read back right, but the check after the button failed (exit %d), "
+                        "see the output below. Remove BOOT0 and run Started check." % code)
+        elif "No STM32 bootloader" in output:
+            box.setIcon(QMessageBox.Warning)
+            box.setText("Nothing was written: no STM32 bootloader in DFU mode within 10 s. Is BOOT0 set? Sometimes it does "
+                        "not show up after the power on with BOOT0 set: start again.")
+        else:
+            box.setIcon(QMessageBox.Warning)
+            box.setText("The firmware update failed (exit %d), see the output below. Leave BOOT0 set and write it again."
+                        % code)
         box.show()
         box.raise_()
 
