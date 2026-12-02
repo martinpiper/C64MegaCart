@@ -10,6 +10,7 @@ import os
 import queue
 import subprocess
 import re
+import shlex
 import sys
 import tempfile
 import threading
@@ -411,9 +412,11 @@ esac; shift; done
         """Kung Fu Flash 1 and 2: DFU check, backup and the firmware of each model; a wrong file is refused by the shell
         before dfu-util is started."""
         self.assertEqual([a.label for a in o.ACTIONS if o.KUNGFU2 in a.types and a.group == "Kung Fu Flash"],
-                         ["DFU mode check", "Read firmware (DFU backup)", "Flash firmware v2 (.upd)"])
+                         ["DFU mode check", "Read firmware (DFU backup)", "Flash firmware v2 (.upd)",
+                          "Started check (without BOOT0)"])
         self.assertEqual([a.label for a in o.ACTIONS if o.KUNGFU in a.types and a.group == "Kung Fu Flash"],
-                         ["DFU mode check", "Read firmware (DFU backup)", "Flash firmware v1 (.upd)"])
+                         ["DFU mode check", "Read firmware (DFU backup)", "Flash firmware v1 (.upd)",
+                          "Started check (without BOOT0)"])
         flash2 = o.find_action("--run:Flash firmware v2 (.upd)")
         self.assertEqual(o.file_types(flash2, flash2.args[0]), (".upd",))
         with tempfile.TemporaryDirectory() as d:
@@ -425,6 +428,71 @@ esac; shift; done
             self.assertEqual(done.returncode, 1)
             self.assertIn("is not a firmware v2.xx (65536 bytes, 131072 expected): nothing was written", done.stdout)
             self.assertNotIn("dfu-util", done.stdout + done.stderr)
+
+    def test_kungfu_flash_steps(self):
+        """Flash firmware of the Kung Fu Flash as the IDE64 does it with its PGM jumper: write and compare in DFU mode,
+        then --waitbutton (BOOT0 removed), then the check that it starts as "Kung Fu Flash". Run with the simulator
+        (the button pressed) and a dfu-util and lsusb of the test in the PATH."""
+        flash1 = o.find_action("--run:Flash firmware v1 (.upd)")
+        self.assertEqual(flash1.kff, 1)
+        # Each model its own firmware folder in the cartridge repository, with only its own firmware
+        from picartgui import app as gui
+        if layout.CARTRIDGE:    # the firmware is in the cartridge repository
+            for key, major in ((o.KUNGFU, 1), (o.KUNGFU2, 2)):
+                folder = os.path.join(REPO, "cartridges", gui.CARTRIDGE_FOLDERS[key])
+                files = [f for f in os.listdir(folder) if f.endswith(".upd")]
+                self.assertTrue(files, folder)
+                for name in files:
+                    self.assertTrue(name.startswith("KungFuFlash_v%d." % major), name)
+                    with open(os.path.join(folder, name), "rb") as f:
+                        data = f.read()
+                    self.assertEqual(len(data), 65536 * major, name)
+                    self.assertIn(b"KUNG FU FLASH V%d." % major, data, name)
+        self.assertEqual(o.find_action("--run:Flash firmware v2 (.upd)").kff, 2)
+        self.assertIn("J4", o.KFF_STEPS[1])
+        self.assertIn("J1", o.KFF_STEPS[2])
+        with tempfile.TemporaryDirectory() as d:
+            upd = os.path.join(d, "KungFuFlash_v1.55.upd")
+            with open(upd, "wb") as f:
+                f.write(b"KUNG FU FLASH V1.55" + bytes(65536 - 19))
+            words = o.tokens(flash1, [upd])
+            self.assertEqual(words[0], "--run")
+            self.assertEqual(words[2:], ["--waitbutton", "--run", o.KFF_STARTED])
+            bin_dir = os.path.join(d, "bin")
+            os.mkdir(bin_dir)
+            log = os.path.join(d, "calls")
+            # dfu-util: -l lists the bootloader, -D writes (logged), -U reads the file back; lsusb: 5740 after the button
+            with open(os.path.join(bin_dir, "dfu-util"), "w") as f:
+                f.write('#!/bin/bash\necho "dfu-util $*" >> %s\ncase "$*" in\n'
+                        '  -l) echo \'Found DFU: [0483:df11] ver=2200, devnum=5, alt=0, name="@Internal Flash"\';;\n'
+                        '  *-U*) cp %s "${@: -1}";;\nesac\n' % (log, shlex.quote(upd)))
+            with open(os.path.join(bin_dir, "lsusb"), "w") as f:
+                f.write('#!/bin/bash\necho "lsusb $*" >> %s\n[ "$2" = 0483:5740 ] && grep -q waitdone %s\n' % (log, log))
+            for name in ("dfu-util", "lsusb"):
+                os.chmod(os.path.join(bin_dir, name), 0o755)
+            env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], PICARTSIM_BUTTON="1",
+                       PICARTSIM_SLOTS="kungfuflash,empty,empty,empty,empty")
+            # The button: the check after it finds 5740 only once the run went past --waitbutton
+            words[3:3] = ["--run", "echo waitdone >> %s" % log]
+            done = subprocess.run([SIM] + words, capture_output=True, text=True, env=env, timeout=60)
+            out = done.stdout
+            self.assertEqual(done.returncode, 0, out)
+            self.assertIn(o.KFF_FOUND, out)
+            self.assertIn(o.KFF_WRITTEN, out)
+            self.assertIn(o.KFF_REMOVE[1], out)
+            self.assertIn(o.KFF_BUTTON, out)
+            self.assertIn(o.KFF_OK, out)
+            self.assertLess(out.index(o.KFF_WRITTEN), out.index(o.KFF_BUTTON))
+            self.assertLess(out.index(o.KFF_BUTTON), out.index(o.KFF_OK))
+            with open(log) as f:
+                calls = f.read()
+            self.assertIn("dfu-util -a 0 -s 0x08000000 -D %s" % upd, calls)
+            # Still in DFU mode after the button: BOOT0 is still set
+            with open(os.path.join(bin_dir, "lsusb"), "w") as f:
+                f.write('#!/bin/bash\n[ "$2" = 0483:df11 ]\n')
+            done = subprocess.run(["bash", "-c", o.KFF_STARTED], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("Still in DFU mode after 10 s: BOOT0 is still set", done.stdout)
 
     def test_services(self):
         """The services of a Pi (systemctl output of piper1): only switchable ones, SSH can not be switched off."""
