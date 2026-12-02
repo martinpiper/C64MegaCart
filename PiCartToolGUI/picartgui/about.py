@@ -14,8 +14,8 @@ AUTHOR = "Sönke Raufeisen"
 PICARTTOOL_AUTHOR = "Martin Piper"
 PICARTTOOL_URL = "https://github.com/martinpiper/C64MegaCart"
 
-# The folder the GUI folder is in: the cartridge repository, or C64MegaCart (layout.py)
-REPO = layout.ROOT
+# The cartridge repository, or C64MegaCart (layout.py)
+REPO = layout.REPO
 
 # git log format: short hash, date of the commit, subject
 _FORMAT = "%h %cs %s"
