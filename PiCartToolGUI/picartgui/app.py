@@ -4602,6 +4602,10 @@ class HostPanel(QWidget):
                 return
         if program is not None:
             args = list(program_args or [])
+            if program.endswith(".sh"):
+                # A script (flash_game.sh, a game script) runs with bash, so it also works without the executable bit
+                # (a checkout from Windows has mode 100644)
+                program, args = "bash", [program] + args
         else:
             args = [t for s in steps for t in s.tokens(self)] if plain else self.full_args(steps)
         teensy_run = program is None and any(st.action is not None and st.action.teensy for st in steps)
