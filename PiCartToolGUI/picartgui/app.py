@@ -1733,13 +1733,13 @@ class EF3Dialog(QDialog):
     def save(self) -> bool:
         # A backup of a cartridge in cartridges/easyflash3/ of the repository: overwriting it is asked first (git keeps the old one, and
         # the tests of the simulator use cartridges/easyflash3/slot_1/ef3.bin)
-        backups = os.path.join(os.path.dirname(GUI_DIR), "cartridges", "easyflash3") + os.sep
+        backups = os.path.join(about.REPO, "cartridges", "easyflash3") + os.sep
         if os.path.abspath(self.path).startswith(backups):
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)
             box.setIcon(QMessageBox.Question)
             box.setText("%s is a backup of a cartridge in cartridges/easyflash3/ of the repository." %
-                        os.path.relpath(self.path, os.path.dirname(GUI_DIR)))
+                        os.path.relpath(self.path, about.REPO))
             box.setInformativeText("Overwrite it with the changes, or save them into another file? (git still has the "
                                    "old backup until the change is committed.)")
             overwrite = box.addButton("Overwrite", QMessageBox.AcceptRole)
@@ -1757,7 +1757,7 @@ class EF3Dialog(QDialog):
         if not path:
             return False
         self.path = path
-        if os.path.abspath(path).startswith(os.path.join(os.path.dirname(GUI_DIR), "cartridges", "easyflash3") + os.sep):
+        if os.path.abspath(path).startswith(os.path.join(about.REPO, "cartridges", "easyflash3") + os.sep):
             return self.save()
         return self.write_image()
 
@@ -4010,7 +4010,7 @@ class HostPanel(QWidget):
     # --- Update Pi ----------------------------------------------------------------------------------------------------
     UPDATE = ('set -e; cd %(repo)s; echo "Before: $(git log -1 --format="%%h %%cs %%s" | cut -c1-90)"; '
               'git -C C64MegaCart checkout -q . ; git -C C64MegaCart clean -qf -- "*.cpp" "*.h"; '
-              'git pull --ff-only --no-recurse-submodules; git submodule update --init; ./build_picarttool.sh; '
+              'git pull --ff-only --no-recurse-submodules; git submodule sync -q; git submodule update --init; ./build_picarttool.sh; '
               'echo "After: $(git log -1 --format="%%h %%cs %%s" | cut -c1-90)"')
 
     # C64MegaCart alone: git pull and the gcc of PiCartTool/ReadMe.md, with git describe as the version (--version)

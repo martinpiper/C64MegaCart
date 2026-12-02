@@ -20,10 +20,11 @@ import unittest
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="picartgui-test-")
 
 GUI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = os.path.dirname(GUI)
 sys.path.insert(0, GUI)
 
 from picartgui import layout  # noqa: E402
+
+REPO = layout.REPO      # the cartridge repository (games, dumps, ROM database), or C64MegaCart
 
 SIM = layout.SIM
 PICARTTOOL = os.path.join(layout.SOURCES, "PiCartTool")

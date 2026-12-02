@@ -1,8 +1,8 @@
 """Where the GUI and PiCartTool are. The GUI works in two layouts, on this computer and on each Pi:
 
-- in gui/ of the cartridge repository: the C64MegaCart submodule, patches/, flash_game.sh, build_picarttool.sh, sim/,
-  romdb/, the game scripts in cartridges/ and the Turbo Chameleon tools are next to gui/; files of the GUI go to
-  local/picartgui/ of that repository
+- in the cartridge repository: the GUI is PiCartToolGUI/ of its C64MegaCart submodule (before: gui/ of the repository);
+  flash_game.sh, build_picarttool.sh, romdb/, the game scripts in cartridges/ and the Turbo Chameleon tools are in the
+  repository; files of the GUI go to local/picartgui/ of that repository
 - in its own folder (PiCartToolGUI/) of C64MegaCart (https://github.com/martinpiper/C64MegaCart): PiCartTool/ is next to
   it, flash_game.sh and sim/ are in the GUI folder, files of the GUI go to local/picartgui/ of the GUI folder (local/ is
   in its .gitignore); what only the cartridge repository has (ROM database, game scripts, Turbo Chameleon) is left out
@@ -20,13 +20,19 @@ GUI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUI_NAME = os.path.basename(GUI)
 ROOT = os.path.dirname(GUI)
 
-# The GUI on this computer is in gui/ of the cartridge repository
-CARTRIDGE = os.path.isfile(os.path.join(ROOT, "flash_game.sh")) and os.path.isdir(os.path.join(ROOT, "C64MegaCart"))
+# The GUI on this computer is in gui/ of the cartridge repository (flash_game.sh and C64MegaCart/ next to it)
+_IN_REPOSITORY = os.path.isfile(os.path.join(ROOT, "flash_game.sh")) and os.path.isdir(os.path.join(ROOT, "C64MegaCart"))
+# or in PiCartToolGUI/ of the C64MegaCart submodule of the cartridge repository (flash_game.sh above C64MegaCart/)
+_IN_SUBMODULE = (os.path.basename(ROOT) == "C64MegaCart" and
+                 os.path.isfile(os.path.join(os.path.dirname(ROOT), "flash_game.sh")))
+CARTRIDGE = _IN_REPOSITORY or _IN_SUBMODULE
 
+# The cartridge repository, or C64MegaCart when the GUI is in it alone
+REPO = os.path.dirname(ROOT) if _IN_SUBMODULE else ROOT
 # C64MegaCart on this computer (PiCartTool/ is in it): the submodule, or the folder the GUI is in
-SOURCES = os.path.join(ROOT, "C64MegaCart") if CARTRIDGE else ROOT
+SOURCES = os.path.join(REPO, "C64MegaCart") if CARTRIDGE else ROOT
 # The programmer simulator (sim/build.sh)
-SIM = os.path.join(ROOT if CARTRIDGE else GUI, "sim", "PiCartToolSim")
+SIM = os.path.join(ROOT if _IN_REPOSITORY else GUI, "sim", "PiCartToolSim")
 
 DEFAULT_PICARTTOOL = ("/home/soenke/git/cartridge/C64MegaCart/PiCartTool/PiCartTool" if CARTRIDGE else
                       "/home/pi/C64MegaCart/PiCartTool/PiCartTool")
@@ -46,7 +52,9 @@ class Place:
         return self.join("C64MegaCart") if self.cartridge else self.repo
 
     def gui(self) -> str:
-        return self.join("gui") if self.cartridge else self.join(GUI_NAME)
+        if self.cartridge:
+            return self.join("gui") if _IN_REPOSITORY else self.join("C64MegaCart", GUI_NAME)
+        return self.join(GUI_NAME)
 
     def flash_game(self) -> str:
         return posixpath.join(self.repo if self.cartridge else self.gui(), "flash_game.sh")
@@ -64,7 +72,7 @@ class Place:
         return self.join("patches") if self.cartridge else None
 
 
-LOCAL = Place(ROOT.replace("\\", "/"), CARTRIDGE)
+LOCAL = Place(REPO.replace("\\", "/"), CARTRIDGE)
 
 # PiCartTool path on a Pi -> it is in the cartridge repository (probe_command() after connecting)
 _known: Dict[str, bool] = {}
