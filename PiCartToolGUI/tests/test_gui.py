@@ -1719,6 +1719,37 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual({n for n, t in panel.cart_types.items() if t != o.EMPTY}, slots)
                 w.close()
 
+    def test_script_without_executable_bit(self):
+        """A script runs with bash: flash_game.sh of a checkout from Windows (mode 100644) works too."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import shutil
+        from PySide6.QtWidgets import QApplication
+        from picartgui import app as gui
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "flash_game.sh")
+            shutil.copy(layout.LOCAL.flash_game(), script)
+            os.chmod(script, 0o644)
+            image = os.path.join(d, "game.faf")
+            with open(image, "wb") as f:
+                f.write(bytes(range(256)) * 32)
+            path = os.path.join(d, "hosts.json")
+            h.save([h.Host(name="sim", kind=h.LOCAL, detect_on_connect=False, picarttool=SIM,
+                           environment="PICARTSIM_SLOTS=megabyter:blank:keep PICARTTOOL=" + SIM)], path)
+            w = gui.MainWindow(path)
+            panel = next(iter(w.panels.values()))
+            if not panel.connected():
+                panel.connect()
+            self._wait(app, lambda: panel.connected())
+            codes = []
+            panel.run([], program=script, program_args=["megabyter", image, "--once", "--slots", "1", "--noverify"],
+                      then=lambda code, _out: codes.append(code))
+            self._wait(app, lambda: codes, 60)
+            self.assertIn("$ bash %s megabyter" % script, panel.output.toPlainText())
+            self.assertNotIn("Permission denied", panel.output.toPlainText())
+            self.assertEqual(codes, [0], panel.output.toPlainText()[-2000:])
+            w.close()
+
     def test_detect_waits_for_the_info_window(self):
         """At the start the Detect after connecting waits until the Info window is closed."""
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
