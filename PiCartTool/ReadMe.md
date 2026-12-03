@@ -181,7 +181,7 @@ To compile the programmer tool:
 
 	git clone https://github.com/martinpiper/C64MegaCart.git
 	cd C64MegaCart/PiCartTool
-	gcc main.cpp Hardware.cpp CartridgePort.cpp ProgrammerHardware.cpp CartridgeHardware.cpp EF3.cpp IDE64.cpp EasyFlash1.cpp EFRam.cpp RetroReplay.cpp RRNetMK3.cpp Probe.cpp -o PiCartTool -lstdc++ -lwiringPi -O3
+	gcc main.cpp Hardware.cpp CartridgePort.cpp ProgrammerHardware.cpp CartridgeHardware.cpp EF3.cpp IDE64.cpp EasyFlash1.cpp EFRam.cpp RetroReplay.cpp RRNetMK3.cpp Probe.cpp Detect.cpp -o PiCartTool -lstdc++ -lwiringPi -O3
 
 You can then use this command to test erase and write the cartridge:
 
