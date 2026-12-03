@@ -80,6 +80,7 @@
     <ClCompile Include="Detect.cpp" />
     <ClCompile Include="EF3.cpp" />
     <ClCompile Include="Hardware.cpp" />
+    <ClCompile Include="Help.cpp" />
     <ClCompile Include="IDE64.cpp" />
     <ClCompile Include="EasyFlash1.cpp" />
     <ClCompile Include="EFRam.cpp" />
@@ -107,6 +108,7 @@
     <ClInclude Include="Detect.h" />
     <ClInclude Include="EF3.h" />
     <ClInclude Include="Hardware.h" />
+    <ClInclude Include="Help.h" />
     <ClInclude Include="IDE64.h" />
     <ClInclude Include="EasyFlash1.h" />
     <ClInclude Include="EFRam.h" />
