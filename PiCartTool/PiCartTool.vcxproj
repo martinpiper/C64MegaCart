@@ -90,6 +90,7 @@
     <ClCompile Include="RRNetMK3.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="ProgrammerHardware.cpp" />
+    <ClCompile Include="Verify.cpp" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="ReadMe.md" />
@@ -118,6 +119,7 @@
     <ClInclude Include="RetroReplay.h" />
     <ClInclude Include="RRNetMK3.h" />
     <ClInclude Include="ProgrammerHardware.h" />
+    <ClInclude Include="Verify.h" />
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <Link>
