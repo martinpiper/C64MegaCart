@@ -82,6 +82,7 @@
     <ClCompile Include="IDE64.cpp" />
     <ClCompile Include="EasyFlash1.cpp" />
     <ClCompile Include="EFRam.cpp" />
+    <ClCompile Include="Probe.cpp" />
     <ClCompile Include="RetroReplay.cpp" />
     <ClCompile Include="RRNetMK3.cpp" />
     <ClCompile Include="main.cpp" />
@@ -107,6 +108,7 @@
     <ClInclude Include="IDE64.h" />
     <ClInclude Include="EasyFlash1.h" />
     <ClInclude Include="EFRam.h" />
+    <ClInclude Include="Probe.h" />
     <ClInclude Include="RetroReplay.h" />
     <ClInclude Include="RRNetMK3.h" />
     <ClInclude Include="ProgrammerHardware.h" />
