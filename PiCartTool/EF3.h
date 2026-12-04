@@ -37,6 +37,7 @@ bool EF3GetArea(bool kernal, int number, EF3Area& area);
 std::string EF3AreaFromImage(const unsigned char* image, const EF3Area& area);
 std::string EF3DirectoryName(const unsigned char* directory, int index);
 bool EF3MenuHasFC3(const unsigned char* directory);
+std::string EF3CPLDVersion(int value);
 bool EF3CheckFC3(const unsigned char* directory, const EF3Area& area);
 bool EF3Extract(const unsigned char* image, const std::string& folder);
 bool EF3LoadSlotFile(const char* filename, unsigned char* slotData);

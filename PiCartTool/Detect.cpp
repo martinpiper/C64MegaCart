@@ -875,6 +875,26 @@ void Detect(void)
 		cs8900[programmerSlot] = cs8900ID[programmerSlot] == 0x630e;
 	}
 	DetectReset();
+	// The CPLD firmware version of an EasyFlash 3: $de08 in EF mode, as after the reset. It is read twice, one wrong
+	// read of $de01 was seen once on the hardware.
+	int ef3Version[kMaxProgrammerSlots][2] = {};
+	for (int programmerSlot = 0; programmerSlot < kMaxProgrammerSlots; programmerSlot++)
+	{
+		if (found[programmerSlot] && strcmp(found[programmerSlot]->type, "EasyFlash 3") == 0)
+		{
+			for (int i = 0; i < 2; i++)
+			{
+				EF3SelectProgrammerSlot(programmerSlot);
+				ef3Version[programmerSlot][i] = GetDataIO1(8);
+			}
+			anyEF3 = true;
+		}
+	}
+	if (anyEF3)
+	{
+		// The CPLD keeps the value on the bus until the next PHI2 edge
+		DetectReset();
+	}
 	auto rrNetMac = [&](int programmerSlot, int& hi, int& lo)
 		{
 			return keep[programmerSlot][0].size() == 0x2000 && RrNetMacValid(keep[programmerSlot][0].data(), hi, lo);
@@ -910,7 +930,20 @@ void Detect(void)
 		printf("Programmer slot %d: ", programmerSlot + 1);
 		if (found[programmerSlot])
 		{
-			printf("%s (flash ID $%02x $%02x, %s)\n", found[programmerSlot]->type, found[programmerSlot]->manufacturer, found[programmerSlot]->device, found[programmerSlot]->chip);
+			printf("%s (flash ID $%02x $%02x, %s)", found[programmerSlot]->type, found[programmerSlot]->manufacturer, found[programmerSlot]->device, found[programmerSlot]->chip);
+			if (strcmp(found[programmerSlot]->type, "EasyFlash 3") == 0)
+			{
+				const int* v = ef3Version[programmerSlot];
+				if (v[0] == v[1])
+				{
+					printf(", CPLD firmware %s ($de08 reads $%02x)", EF3CPLDVersion(v[0]).c_str(), v[0]);
+				}
+				else
+				{
+					printf(", CPLD firmware unknown ($de08 reads $%02x, then $%02x)", v[0], v[1]);
+				}
+			}
+			printf("\n");
 			sDetected[programmerSlot] = strncmp(found[programmerSlot]->type, "C64MegaCart", 11) == 0 ? "C64MegaCart" : found[programmerSlot]->type;
 		}
 		else if (reversedGmod2[programmerSlot])

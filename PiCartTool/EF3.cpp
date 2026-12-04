@@ -219,6 +219,25 @@ bool EF3MenuHasFC3(const unsigned char* directory)
 	return entry[0] >= 0x20 && entry[0] != 0xff;
 }
 
+// The CPLD firmware version from the register $de08 (in EF mode, so after a reset). Since 1.2.0
+// (https://github.com/KimJorgensen/easyflash, Hardware/ef3-vhdl/src/cart_usb.vhdl) bits 7-6, 5-3 and 2-0 are the three
+// numbers, $51 is 1.2.1. The firmware 1.0.0 to 1.1.1 of skoe reads $a1, the EF3 menu shows it as "0.x.x". Older
+// firmware has no such register, the open bus reads $ff.
+std::string EF3CPLDVersion(int value)
+{
+	if (value == 0xa1)
+	{
+		return "1.0.0 to 1.1.1";
+	}
+	if (value == 0xff)
+	{
+		return "older than 1.0.0, no version register";
+	}
+	char text[16];
+	snprintf(text, sizeof(text), "%d.%d.%d", (value >> 6) & 3, (value >> 3) & 7, value & 7);
+	return text;
+}
+
 bool EF3CheckFC3(const unsigned char* directory, const EF3Area& area)
 {
 	if (strcmp(area.type, "Freezer") != 0 || area.number != 4 || EF3MenuHasFC3(directory))
