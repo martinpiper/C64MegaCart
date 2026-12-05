@@ -219,6 +219,35 @@ bool EF3MenuHasFC3(const unsigned char* directory)
 	return entry[0] >= 0x20 && entry[0] != 0xff;
 }
 
+// The CPLD firmware version from the register $de08 (in EF mode, so after a reset). Every released firmware has it:
+// bits 7-6, 5-3 and 2-0 are the three numbers since 1.0.0, the 0.9.x versions all read $a1 (the tags EF3-CPLD-x.y.z in
+// the history of https://github.com/KimJorgensen/easyflash, Hardware/ef3-vhdl/src/cart_usb.vhdl). 0.9.0, 0.9.1 and
+// 0.9.2 only differ in the LED and in A14 in KERNAL mode, which the programmer can not see. 1.1.2 and 1.2.2 are of
+// adrianglz64 (github.com/adrianglz64/easyflash3-cpld, 1.1.1 with 128K SS5 ROMs; github.com/adrianglz64/easyflash3-fc3,
+// the same on 1.2.1). A fork with an own firmware may keep a number, so the value is the number the firmware gives.
+std::string EF3CPLDVersion(int value)
+{
+	struct Known { int value; const char* version; };
+	static const Known known[] = {
+		{ 0xa1, "0.9.0, 0.9.1 or 0.9.2" },{ 0x40, "1.0.0" },{ 0x48, "1.1.0" },{ 0x49, "1.1.1" },{ 0x4a, "1.1.2" },{ 0x50, "1.2.0" },
+		{ 0x51, "1.2.1" },{ 0x52, "1.2.2" },
+	};
+	for (const Known& k : known)
+	{
+		if (k.value == value)
+		{
+			return k.version;
+		}
+	}
+	if (value == 0xff)
+	{
+		return "unknown, the register does not answer";
+	}
+	char text[64];
+	snprintf(text, sizeof(text), "unknown, as a version number %d.%d.%d", (value >> 6) & 3, (value >> 3) & 7, value & 7);
+	return text;
+}
+
 bool EF3CheckFC3(const unsigned char* directory, const EF3Area& area)
 {
 	if (strcmp(area.type, "Freezer") != 0 || area.number != 4 || EF3MenuHasFC3(directory))
