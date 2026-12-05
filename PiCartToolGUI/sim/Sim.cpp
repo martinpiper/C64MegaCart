@@ -28,7 +28,7 @@
 //                      piper1, the CS8900A reads $030e and the ROM pulls no _EXROM; the image is the 8 KB EEPROM),
 //                      gmod2 (option "reversed": the DIY Gmod2 with the reversed flash data bus; with its serial EEPROM,
 //                      empty at the start), gmod3, megabyter, ef3 (option "cpld<hex>": the value of the CPLD version
-//                      register $de08, default 51 = 1.2.1; "cpldnone": no version register, as before CPLD 1.0.0),
+//                      register $de08, default 51 = 1.2.1; "cpldnone": the register does not answer),
 //                      easyflash1 (options "sst": SST39SF040, "m29f040": M29F040, "disable": boot switch off,
 //                      "nobank": $de00 takes no writes), c64megacart, crt
 //                      easyflash1 and ef3 have 256 bytes of RAM at $df00 with the options "ramstuck<b>", "ramaddr<b>",
@@ -2445,8 +2445,8 @@ private:
 // EasyFlash 3, as described in README_EasyFlash3.md: the CPLD only takes register and flash writes on a rising PHI2
 // edge with the select line active. After a read of $de01 it keeps the slot number on the bus until the next PHI2 edge.
 // $de08 reads the version of the CPLD firmware (cart_usb.vhdl of github.com/KimJorgensen/easyflash, in EF mode after
-// the reset): bits 7-6, 5-3 and 2-0 are the three numbers, $51 is 1.2.1; $a1 the firmware 1.0.0-1.1.1 of skoe. The
-// CPLD keeps it on the bus like the slot number. Before 1.0.0 there was no such register.
+// the reset): bits 7-6, 5-3 and 2-0 are the three numbers since 1.0.0, $51 is 1.2.1; 0.9.0-0.9.2 read $a1. The CPLD
+// keeps it on the bus like the slot number.
 // It also drives the data bus while PHI2 is low and a select line is active.
 // 8 MB MX29LV640EB (bottom boot block: 8 sectors of 8 KB in slot 0, banks 0-7 ROML, the KERNALs): A22-A20 slot ($de01),
 // A19 ROMH, A18-A13 bank ($de00), so a 64 KB sector is 8 banks of ROML or of ROMH (as the EF3 code of PiCartTool and
