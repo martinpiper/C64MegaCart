@@ -18,8 +18,8 @@ from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QKeySequence, QPalette, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-                               QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from . import about
@@ -3184,9 +3184,18 @@ class HostPanel(QWidget):
         right = QVBoxLayout()
         self.form_box = QGroupBox("Function")
         fl = QVBoxLayout(self.form_box)
+        # The help of a function can be longer than the box (the steps of the Kung Fu Flash and the EF3 CPLD): it scrolls
         self.help = QLabel()
         self.help.setWordWrap(True)
-        fl.addWidget(self.help)
+        self.help.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.help.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.help_scroll = QScrollArea()
+        self.help_scroll.setWidget(self.help)
+        self.help_scroll.setWidgetResizable(True)
+        self.help_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.help_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.help_scroll.setMinimumHeight(self.help.fontMetrics().lineSpacing() * 6)
+        fl.addWidget(self.help_scroll, 1)
         self.form = QFormLayout()
         fl.addLayout(self.form)
         fb = QHBoxLayout()
@@ -3198,7 +3207,7 @@ class HostPanel(QWidget):
         fb.addWidget(self.add_button)
         fb.addWidget(self.run_one_button)
         fl.addLayout(fb)
-        right.addWidget(self.form_box)
+        right.addWidget(self.form_box, 3)
 
         cmd_box = QGroupBox("Command")
         cl = QVBoxLayout(cmd_box)
@@ -3244,7 +3253,7 @@ class HostPanel(QWidget):
         rb.addWidget(self.run_button)
         rb.addWidget(self.stop_button)
         cl.addLayout(rb)
-        right.addWidget(cmd_box, 1)
+        right.addWidget(cmd_box, 2)
         right_widget = QWidget()
         right_widget.setLayout(right)
         right.setContentsMargins(0, 0, 0, 0)
@@ -3646,6 +3655,7 @@ class HostPanel(QWidget):
         if action.danger:
             text += "\n\n⚠ " + action.danger
         self.help.setText(text)
+        self.help_scroll.verticalScrollBar().setValue(0)
         for arg in action.args:
             w = ArgWidget(self, arg)
             self.arg_widgets.append(w)
