@@ -59,6 +59,9 @@
 //   PICARTSIM_RRNETBUSY <n>: the EEPROM of an RR-Net MK3 is busy for n ROML reads after each byte write, as a 28C64
 //                      in its write cycle: it reads bit 7 inverted (data polling) and bit 6 toggling, writes are ignored
 //   PICARTSIM_STATE <file>: the power, the reset and the programmer slot, written again whenever one of them changes
+//   EF3CPLD_FAKE <file>: the CPLD firmware of every EasyFlash 3, as the simulated CPLD of PiCartToolGUI/ef3cpld keeps it
+//                      ("ef3-cpld-1.2.2.svf" or "1.2.2": $de08 reads $52; "blank": no answer). Read at each reset, so
+//                      --detect after a write over USB-JTAG shows the new version; it wins over the option cpld<hex>
 //                      ("power 1 reset 0 slot 0"), so a command of --run can check them
 //   PICARTSIM_GPIO <byte>: the levels of the output byte GPIO 8-15 at the start (bit 0 is GPIO 8). The GPIO outputs keep
 //                      the levels of the last run, e.g. $03 after a run that ended with programmer slot 2 active (bit 0
@@ -2493,7 +2496,36 @@ public:
 			else if (part.rfind("cpld", 0) == 0) mVersion = (int) strtol(part.c_str() + 4, nullptr, 16);
 		}
 	}
-	void Reset() override { mBank = 0; mSlot3 = 0; mControl = 0; mDataOutValid = false; mOutRegister = 1; mFlash.Reset(); }
+	void Reset() override
+	{
+		mBank = 0; mSlot3 = 0; mControl = 0; mDataOutValid = false; mOutRegister = 1; mFlash.Reset();
+		ReadFakeCpld();
+	}
+	// EF3CPLD_FAKE: the firmware the simulated CPLD of ef3cpld.py holds, a.b.c as the value of $de08 (aa bbb ccc)
+	void ReadFakeCpld()
+	{
+		const char* path = getenv("EF3CPLD_FAKE");
+		FILE* f = path ? fopen(path, "r") : nullptr;
+		if (!f)
+		{
+			return;
+		}
+		char line[256] = "";
+		if (fgets(line, sizeof(line), f))
+		{
+			const char* text = strncmp(line, "ef3-cpld-", 9) == 0 ? line + 9 : line;
+			int a, b, c;
+			if (strncmp(text, "blank", 5) == 0)
+			{
+				mVersion = -1;
+			}
+			else if (sscanf(text, "%d.%d.%d", &a, &b, &c) == 3)
+			{
+				mVersion = (a & 3) << 6 | (b & 7) << 3 | (c & 7);
+			}
+		}
+		fclose(f);
+	}
 	void Step(const Bus& before, const Bus& now) override
 	{
 		bool rising = now.phi2 && !before.phi2;
