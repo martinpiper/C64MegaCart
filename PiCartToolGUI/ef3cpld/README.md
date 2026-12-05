@@ -41,7 +41,9 @@ The SVF files are those of the zips (in git with LF line endings). Each is erase
   work. A write that failed can be repeated: the JTAG port works with an empty CPLD too.
 
 `--list` shows the instructions each file would send, `--fake <version>|blank` runs against a simulated CPLD (the
-tests of the GUI use it), `--dump <file>` writes the data read back.
+tests of the GUI use it), `--dump <file>` writes the data read back. `EF3CPLD_FAKE=<file>` in the environment does the
+same with the firmware in that file and keeps a write in it: so the GUI runs check, write and check again with the
+programmer simulator (with a fake `lsusb` that finds `0403:8738`, as the window test does).
 
 ## Hardware
 

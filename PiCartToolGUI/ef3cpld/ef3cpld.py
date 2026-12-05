@@ -20,6 +20,8 @@ Usage: ef3cpld.py [--write <svf>] [--fake <svf>|blank] [--dump <file>] [--list] 
   without svf files: all files in the svf/ folder next to this script
   --write <svf>: writes this SVF (a path, or the name of a file in svf/)
   --fake <svf>|blank: no hardware, a simulated CPLD that holds the firmware of this SVF (or none), for tests
+  EF3CPLD_FAKE=<file> in the environment: the same, the firmware (a file name in svf/ or blank) is read from the file
+  and a write is kept in it, so a run of the GUI with the programmer simulator can check, write and check again
   --dump <file>: writes the data read by the first verify (the TDO bits, as hex lines)
   --list: only shows the instructions each file would send, nothing is sent
 Exit: 0 identified (or written and identified), 1 none of the files matches or the write failed, 2 no XC95144XL
@@ -540,6 +542,10 @@ def main(argv):
                 " ".join(ALL_IR[scan_args(t)[1]["TDI"]] for t in write_statements if t[0] == "SIR")))
         return 0
 
+    state = os.environ.get("EF3CPLD_FAKE") if not fake else None
+    if state:
+        with open(state) as f:
+            fake = f.read().strip() or "blank"
     if fake:
         firmware = None if fake == "blank" else os.path.basename(resolve(fake))
         if firmware and firmware not in library:
@@ -581,6 +587,9 @@ def main(argv):
                       "jumpers in the JTAG position and write it again." % (WRITE_FAILED_LINE, e))
                 return 1
             print(WRITTEN_LINE + "%s (%d values compared, %.0f s)" % (name, player.compared, time.time() - started))
+            if state:
+                with open(state, "w") as f:
+                    f.write((jtag.firmware or "blank") + "\n")
             print("Identifying it again:")
         matches = identify(jtag, programs, dump)
         if write_statements:

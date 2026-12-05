@@ -1051,10 +1051,13 @@ class EF3CpldTests(unittest.TestCase):
         self.assertTrue(check.jtag and write.jtag)
         self.assertEqual(write.confirm_word, "WRITE CPLD")
         self.assertIn(check, o.actions_for(o.EF3))
-        run = o.tokens(check, [], "/home/pi/C64MegaCart")
+        run = o.tokens(check, [], "/home/pi/C64MegaCart", "/home/pi/C64MegaCart/PiCartToolGUI")
         self.assertEqual(run[0], "--run")
-        self.assertIn("d=/home/pi/C64MegaCart/C64MegaCart/PiCartToolGUI/ef3cpld; [ -d \"$d\" ] || "
-                      "d=/home/pi/C64MegaCart/PiCartToolGUI/ef3cpld;", run[1])
+        self.assertIn("d=/home/pi/C64MegaCart/PiCartToolGUI/ef3cpld;", run[1])
+        # The GUI folder on a Pi in both layouts
+        self.assertEqual(layout.Place("/home/pi/C64MegaCart", False).gui(), "/home/pi/C64MegaCart/PiCartToolGUI")
+        self.assertTrue(layout.Place("/home/soenke/git/cartridge", True).gui().endswith("/C64MegaCart/PiCartToolGUI")
+                        or not layout.CARTRIDGE)
         self.assertTrue(run[1].endswith('"$d/ef3cpld.sh"'))
         self.assertEqual(run[2:], ["--waitbutton", "--detect"])
         self.assertTrue(o.tokens(write, ["1.2.2"], ".")[1].endswith('"$d/ef3cpld.sh" --write 1.2.2'))
@@ -1459,6 +1462,67 @@ class WindowTests(unittest.TestCase):
             self.assertIn("--slots 3 --readef3slot 1", panel.preview.toPlainText())
             self.assertIn(os.path.join(panel.workdir, "slot.crt"), panel.preview.toPlainText())
             w.close()
+
+    def test_ef3_cpld_in_the_window(self):
+        """CPLD check and Write CPLD firmware of an EF3 in the window, with the simulator (the button pressed), a fake
+        lsusb and the simulated CPLD of ef3cpld.py (EF3CPLD_FAKE keeps its firmware): the jumper question, the
+        confirm word, check 1.2.1, write 1.2.2, check 1.2.2; Cancel at the jumper question starts nothing."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+        from picartgui.app import MainWindow
+        app = QApplication.instance() or QApplication([])
+        asked = []
+        answer = [QMessageBox.Ok]
+        saved = QMessageBox.information, QInputDialog.getText
+        QMessageBox.information = staticmethod(lambda _p, _t, text, *r: asked.append(text) or answer[0])
+        QInputDialog.getText = staticmethod(lambda _p, _t, text, *r: (asked.append(text), ("WRITE CPLD", True))[1])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                bin_dir = os.path.join(d, "bin")
+                os.mkdir(bin_dir)
+                with open(os.path.join(bin_dir, "lsusb"), "w") as f:
+                    f.write('#!/bin/bash\n[ "$2" = 0403:8738 ]\n')
+                os.chmod(os.path.join(bin_dir, "lsusb"), 0o755)
+                state = os.path.join(d, "cpld")
+                with open(state, "w") as f:
+                    f.write("1.2.1\n")
+                env = ("PICARTSIM_SLOTS=ef3,empty,empty,empty,empty PICARTSIM_BUTTON=1 EF3CPLD_FAKE=%s PATH=%s:%s"
+                       % (state, bin_dir, os.environ["PATH"]))
+                path = os.path.join(d, "hosts.json")
+                h.save([h.Host(name="sim", kind=h.LOCAL, detect_on_connect=False, picarttool=SIM, environment=env)], path)
+                w = MainWindow(path)
+                panel = next(iter(w.panels.values()))
+                panel.connect()
+                self._wait(app, lambda: panel.connected())
+                panel.run_detect()
+                self._wait(app, lambda: not panel.running and panel.cart_types)
+                self.assertEqual(panel.cart.currentData(), o.EF3)
+
+                def run(label, values=()):
+                    panel.show_action(o.find_action("--run:" + label))
+                    for widget, value in zip(panel.arg_widgets, values):
+                        widget.field.setCurrentText(value)
+                    self.assertIn(o.JTAG_TEXT, panel.help.text())
+                    panel.output.clear()
+                    del asked[:]
+                    panel.run_one()
+                    self._wait(app, lambda: not panel.running, 120)
+                    return panel.output.toPlainText()
+
+                out = run("CPLD check (USB-JTAG)")
+                self.assertTrue(any("JTAG/PROG position" in t for t in asked), asked)
+                self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.1.svf", out)
+                self.assertLess(out.index(o.EF3CPLD_FIRMWARE), out.index("Waiting for button"))
+                self.assertIn("Programmer slot 1: EasyFlash 3", out[out.index("Waiting for button"):])
+                out = run("Write CPLD firmware (USB-JTAG)", ("1.2.2",))
+                self.assertTrue(any("WRITE CPLD" in t for t in asked), asked)
+                self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+                self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.2.svf", run("CPLD check (USB-JTAG)"))
+                answer[0] = QMessageBox.Cancel
+                self.assertEqual(run("CPLD check (USB-JTAG)").strip(), "")
+                w.close()
+        finally:
+            QMessageBox.information, QInputDialog.getText = saved
 
     def test_script_in_the_window(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

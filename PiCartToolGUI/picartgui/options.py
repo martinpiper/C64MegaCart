@@ -351,12 +351,11 @@ RR_TEXT = ("Set the flash jumper and the bank jumper of the Retro Replay before 
 PGM_TEXT = ("Set the PGM jumper of the IDE64 before the start. When the LED of the programmer blinks, remove the jumper, "
             "then press the button. The other programmer slots must be empty.")
 
-# EasyFlash 3 CPLD over its USB-JTAG connection (ef3cpld/ of the GUI folder; on the Pi in the cartridge repository
-# C64MegaCart/PiCartToolGUI/ef3cpld, in C64MegaCart alone PiCartToolGUI/ef3cpld). --run powers the slot, ef3cpld.sh
+# EasyFlash 3 CPLD over its USB-JTAG connection (ef3cpld/ of the GUI folder, {gui}: on the Pi in the cartridge
+# repository C64MegaCart/PiCartToolGUI/ef3cpld, in C64MegaCart alone PiCartToolGUI/ef3cpld). --run powers the slot, ef3cpld.sh
 # makes its virtual environment with pyftdi at the first run. After it the power goes off at --waitbutton for the
 # jumpers, then --detect reads the version register $de08 again.
-EF3CPLD = ('trap "" HUP; d={repo}/C64MegaCart/PiCartToolGUI/ef3cpld; [ -d "$d" ] || d={repo}/PiCartToolGUI/ef3cpld; '
-           'if ! lsusb -d 0403:8738 > /dev/null; then echo "No EasyFlash 3 over USB (0403:8738): the USB cable of the '
+EF3CPLD = ('trap "" HUP; d={gui}/ef3cpld; if ! lsusb -d 0403:8738 > /dev/null; then echo "No EasyFlash 3 over USB (0403:8738): the USB cable of the '
            'EF3 is not on the Pi"; exit 1; fi; "$d/ef3cpld.sh"')
 EF3CPLD_ID = EF3CPLD
 EF3CPLD_WRITE = EF3CPLD + " --write {0}"
@@ -836,11 +835,12 @@ def validate(action: Action, values: List[str]) -> Optional[str]:
     return None
 
 
-def tokens(action: Action, values: List[str], repo: str = ".") -> List[str]:
+def tokens(action: Action, values: List[str], repo: str = ".", gui: str = "PiCartToolGUI") -> List[str]:
     """The command line words of one action. An empty optional argument is left out. repo: the repository on the Pi,
-    {repo} in the command of --run (chacocmd of the Turbo Chameleon)."""
+    {repo} in the command of --run (chacocmd of the Turbo Chameleon); gui: the GUI folder there, {gui} (ef3cpld/)."""
     if action.run:
-        return ["--run", action.run.format(*[shlex.quote(v.strip()) for v in values], repo=shlex.quote(repo))] + list(action.after)
+        return ["--run", action.run.format(*[shlex.quote(v.strip()) for v in values], repo=shlex.quote(repo),
+                                           gui=shlex.quote(gui))] + list(action.after)
     out = [action.flag]
     for arg, value in zip(action.args, values):
         v = value.strip()

@@ -88,7 +88,8 @@ def action_tooltip(action: o.Action) -> str:
     long text wraps."""
     import html
     args = " ".join("<%s>" % a.name if not a.optional else "[%s]" % a.name for a in action.args)
-    shown = "--run \"%s\"" % action.run.format(*["<%s>" % a.name for a in action.args], repo="<repository>") \
+    shown = "--run \"%s\"" % action.run.format(*["<%s>" % a.name for a in action.args], repo="<repository>",
+                                         gui="<GUI folder>") \
         if action.run else \
         (action.flag + " " + args).strip()
     parts = ["<b>%s</b>" % html.escape(action.label), "<tt>%s</tt>" % html.escape(shown)]
@@ -3029,7 +3030,7 @@ class Step:
         if self.action is None:
             return list(self.raw)
         values = [panel.absolute(arg, v) for arg, v in zip(self.action.args, self.values)]
-        return o.tokens(self.action, values, panel.repository())
+        return o.tokens(self.action, values, panel.repository(), panel.gui_folder())
 
     def text(self, panel: "HostPanel") -> str:
         return " ".join(shlex.quote(t) for t in self.tokens(panel))
@@ -3327,6 +3328,10 @@ class HostPanel(QWidget):
 
     def repository(self) -> str:
         return self.host.repository()
+
+    def gui_folder(self) -> str:
+        """The GUI folder on the host (ef3cpld/ is in it): this one for a program on this computer (the simulator)."""
+        return layout.GUI.replace("\\", "/") if self.host.kind == h.LOCAL else self.place().gui()
 
     def places(self) -> Dict[str, str]:
         repo = self.repository()
