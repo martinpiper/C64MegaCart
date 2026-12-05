@@ -47,6 +47,7 @@ class Action:
     teensy: bool = False      # TeensyROM: the program button of the Teensy must be pressed after the start
     rr: bool = False          # Retro Replay: the flash jumper and the bank jumper must be set before the start
     kff: int = 0              # Kung Fu Flash 1 or 2: BOOT0 must be set before the start and removed at the button
+    jtag: bool = False        # EasyFlash 3: the 4 jumpers in the JTAG position and USB to the Pi before the start
     after: Tuple[str, ...] = ()   # more PiCartTool words after the --run (Kung Fu Flash: --waitbutton, --run <check>)
     run: str = ""             # no option of its own: the command for --run (power on), {0} {1} the values (quoted)
 
@@ -350,6 +351,26 @@ RR_TEXT = ("Set the flash jumper and the bank jumper of the Retro Replay before 
 PGM_TEXT = ("Set the PGM jumper of the IDE64 before the start. When the LED of the programmer blinks, remove the jumper, "
             "then press the button. The other programmer slots must be empty.")
 
+# EasyFlash 3 CPLD over its USB-JTAG connection (ef3cpld/ of the GUI folder; on the Pi in the cartridge repository
+# C64MegaCart/PiCartToolGUI/ef3cpld, in C64MegaCart alone PiCartToolGUI/ef3cpld). --run powers the slot, ef3cpld.sh
+# makes its virtual environment with pyftdi at the first run. After it the power goes off at --waitbutton for the
+# jumpers, then --detect reads the version register $de08 again.
+EF3CPLD = ('trap "" HUP; d={repo}/C64MegaCart/PiCartToolGUI/ef3cpld; [ -d "$d" ] || d={repo}/PiCartToolGUI/ef3cpld; '
+           'if ! lsusb -d 0403:8738 > /dev/null; then echo "No EasyFlash 3 over USB (0403:8738): the USB cable of the '
+           'EF3 is not on the Pi"; exit 1; fi; "$d/ef3cpld.sh"')
+EF3CPLD_ID = EF3CPLD
+EF3CPLD_WRITE = EF3CPLD + " --write {0}"
+EF3CPLD_AFTER = ("--waitbutton", "--detect")
+EF3CPLD_VERSIONS = ("1.1.1", "1.1.2", "1.2.0", "1.2.1", "1.2.2")
+JTAG_TEXT = ("1. Switched off (D5 dark): the 4 jumpers of the EF3 from the USB position to the JTAG/PROG position (each "
+             "one from P2 \"USB-JTAG\" to the pin of P1 \"JTAG\" next to it), the EF3 in the programmer, its mini USB on "
+             "the Pi (the micro USB port \"USB\" of a Pi Zero).\n2. Start: the slot is switched on, the CPLD is read over "
+             "JTAG (and written). The EF3 does not work meanwhile.\n3. The LED of the programmer blinks (the power is "
+             "off): put the 4 jumpers back into the USB position, then press the button.\n4. --detect reads the version "
+             "of the CPLD from $de08 again.")
+EF3CPLD_FIRMWARE = "CPLD firmware: "
+EF3CPLD_WRITTEN = "CPLD written and verified: "
+
 ACTIONS: List[Action] = [
     # Detection, for every slot
     Action("--detect", "Detect cartridges", "Detection", ALL,
@@ -469,6 +490,24 @@ ACTIONS: List[Action] = [
            help="Reads freezer 1 (Retro Replay), 2 (Action Replay), 3 (Super Snapshot 5) or 4 (Final Cartridge III)."),
     Action("--extractef3", "Extract image", "EasyFlash 3: read", (EF3,), [Arg("Image of --readef3", INFILE), Arg("Folder", OUTDIR, "ef3extract")],
            help="Extracts an image of --readef3: slots as .crt, KERNALs and freezers as .bin. Does not access the cartridge."),
+    Action("--run", "CPLD check (USB-JTAG)", "EasyFlash 3: CPLD", (EF3,),
+           help="Reads the CPLD (XC95144XL) back over the USB port of the EF3 and compares it with the CPLD firmware "
+                "files 1.1.1, 1.1.2, 1.2.0, 1.2.1 and 1.2.2: names the exact firmware, also a build that reports a known "
+                "number in $de08. Only reading instructions are sent, the erase and program parts of the files are "
+                "left out. Firmware 0.9.x, 1.0.0 and 1.1.0 have no file any more: --detect names them by $de08. The "
+                "first run makes a virtual environment with pyftdi on the Pi (needs the internet).",
+           run=EF3CPLD_ID, jtag=True, after=EF3CPLD_AFTER),
+    Action("--run", "Write CPLD firmware (USB-JTAG)", "EasyFlash 3: CPLD", (EF3,),
+           [Arg("CPLD firmware", CHOICE, "1.2.1", choices=EF3CPLD_VERSIONS)],
+           help="Erases the CPLD, writes the firmware and compares it (a few minutes), then reads it back and names it. "
+                "1.1.1: skoe, the last official one (AR/RR/NP, SS5, KERNAL, USB). 1.2.0 and 1.2.1: Kim Jørgensen, "
+                "with the Final Cartridge III (1.2.1 also FC3+), needs the EF3 menu 1.3.x. 1.1.2 and 1.2.2: "
+                "adrianglz64, 1.1.1 and 1.2.1 with 128 KB Super Snapshot 5 ROMs. The EF3 menu in the flash must fit "
+                "the firmware: write the menu that belongs to it (ef3-menu-init of the same release) afterwards if "
+                "needed, else the C64 shows a black screen (button Special starts BASIC).",
+           danger="The CPLD of the EF3 is erased and written. Until it is written right the EF3 does not work; a write "
+                  "that failed can be repeated over USB-JTAG (leave the jumpers in the JTAG position).",
+           confirm_word="WRITE CPLD", run=EF3CPLD_WRITE, jtag=True, after=EF3CPLD_AFTER),
     Action("--writeef3slot", "Write slot", "EasyFlash 3: write", (EF3,), [EF3_SLOT, Arg("Slot file (.crt or raw)", INFILE)],
            help="Erases and writes slot 1 to 7 and verifies it. With --slots n all slots 1 to n get the same data.",
            danger="The EF3 slot is erased and written."),

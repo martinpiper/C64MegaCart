@@ -1036,6 +1036,78 @@ def basic_prg(text: str) -> bytes:
     return b"\x01\x08" + (0x0801 + 2 + len(line)).to_bytes(2, "little") + line + b"\x00\x00"
 
 
+class EF3CpldTests(unittest.TestCase):
+    """The CPLD of the EasyFlash 3 over USB-JTAG (ef3cpld/), with its simulated CPLD instead of the hardware."""
+    FOLDER = os.path.join(GUI, "ef3cpld")
+
+    def ef3cpld(self, *args):
+        result = subprocess.run([sys.executable, "-I", os.path.join(self.FOLDER, "ef3cpld.py")] + list(args),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        return result.returncode, result.stdout
+
+    def test_actions(self):
+        check = o.find_action("--run:CPLD check (USB-JTAG)")
+        write = o.find_action("--run:Write CPLD firmware (USB-JTAG)")
+        self.assertTrue(check.jtag and write.jtag)
+        self.assertEqual(write.confirm_word, "WRITE CPLD")
+        self.assertIn(check, o.actions_for(o.EF3))
+        run = o.tokens(check, [], "/home/pi/C64MegaCart")
+        self.assertEqual(run[0], "--run")
+        self.assertIn("d=/home/pi/C64MegaCart/C64MegaCart/PiCartToolGUI/ef3cpld; [ -d \"$d\" ] || "
+                      "d=/home/pi/C64MegaCart/PiCartToolGUI/ef3cpld;", run[1])
+        self.assertTrue(run[1].endswith('"$d/ef3cpld.sh"'))
+        self.assertEqual(run[2:], ["--waitbutton", "--detect"])
+        self.assertTrue(o.tokens(write, ["1.2.2"], ".")[1].endswith('"$d/ef3cpld.sh" --write 1.2.2'))
+        self.assertIsNone(o.validate(write, ["1.1.1"]))
+        self.assertIsNotNone(o.validate(write, ["9.9.9"]))
+        for version in o.EF3CPLD_VERSIONS:
+            self.assertTrue(os.path.isfile(os.path.join(self.FOLDER, "svf", "ef3-cpld-%s.svf" % version)), version)
+
+    def test_identify_every_version(self):
+        for version in o.EF3CPLD_VERSIONS:
+            code, out = self.ef3cpld("--fake", version)
+            self.assertEqual(code, 0, out)
+            self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-%s.svf" % version, out)
+            self.assertEqual(out.count("MATCH"), 1, out)
+        code, out = self.ef3cpld("--fake", "blank")
+        self.assertEqual(code, 1, out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "none of the known files", out)
+
+    def test_identify_sends_only_reading_instructions(self):
+        sys.path.insert(0, self.FOLDER)
+        try:
+            import ef3cpld
+        finally:
+            sys.path.remove(self.FOLDER)
+        for version in o.EF3CPLD_VERSIONS:
+            statements = ef3cpld.check_statements(ef3cpld.load(ef3cpld.resolve(version)), False)
+            sent = {ef3cpld.scan_args(t)[1]["TDI"] for t in statements if t[0] == "SIR"}
+            self.assertEqual(sent - set(ef3cpld.READ_IR), set(), version)
+            written = {ef3cpld.scan_args(t)[1]["TDI"] for t in ef3cpld.check_statements(
+                ef3cpld.load(ef3cpld.resolve(version)), True) if t[0] == "SIR"}
+            self.assertTrue({0xED, 0xEA} <= written, version)
+        with tempfile.NamedTemporaryFile("w", suffix=".svf", delete=False) as f:
+            f.write("SIR 8 TDI (fe);\nSDR 32 TDI (0);\nSIR 8 TDI (12);\n")
+        try:
+            code, out = self.ef3cpld("--list", f.name)
+            self.assertEqual(code, 3, out)
+            self.assertIn("not on the list of reading instructions", out)
+        finally:
+            os.unlink(f.name)
+
+    def test_write(self):
+        code, out = self.ef3cpld("--fake", "1.2.1", "--write", "1.2.2")
+        self.assertEqual(code, 0, out)
+        self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.2.svf", out)
+        code, out = self.ef3cpld("--fake", "blank", "--write", "ef3-cpld-1.1.1.svf")
+        self.assertEqual(code, 0, out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.1.1.svf", out)
+        code, out = self.ef3cpld("--fake", "blank", "--write", "0.9.0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("no SVF file 0.9.0", out)
+
+
 class UCMenuTests(unittest.TestCase):
     """The menu of UC-Builder for the Megabyter (ucmenu.py); the builds need UC-Builder (wine on Linux)."""
 
