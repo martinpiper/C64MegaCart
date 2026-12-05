@@ -102,6 +102,8 @@ def action_tooltip(action: o.Action) -> str:
         parts.append(html.escape(o.TEENSY_TEXT))
     if action.kff:
         parts.append(html.escape(o.KFF_STEPS[action.kff]).replace("\n", "<br>"))
+    if action.jtag:
+        parts.append(html.escape(o.JTAG_TEXT).replace("\n", "<br>"))
     if action.danger:
         parts.append("⚠ " + html.escape(action.danger))
     parts.append("<i>Double click: into the command</i>")
@@ -3634,6 +3636,8 @@ class HostPanel(QWidget):
             text += "\n\n" + o.TEENSY_TEXT
         if action.kff:
             text += "\n\n" + o.KFF_STEPS[action.kff]
+        if action.jtag:
+            text += "\n\n" + o.JTAG_TEXT
         if action.danger:
             text += "\n\n⚠ " + action.danger
         self.help.setText(text)
@@ -3960,6 +3964,11 @@ class HostPanel(QWidget):
                     return False
             if a.pgm:
                 if QMessageBox.information(self, APP_NAME, o.PGM_TEXT + "\n\nIs the PGM jumper set?",
+                                           QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+                    return False
+            if a.jtag:
+                if QMessageBox.information(self, APP_NAME, o.JTAG_TEXT + "\n\nAre the 4 jumpers of the EF3 in the "
+                                           "JTAG/PROG position and is its USB cable on the Pi?",
                                            QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
                     return False
             if a.kff:
