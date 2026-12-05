@@ -27,7 +27,8 @@
 //                      rrnetmk3 (options "flash": flash jumper set, "mute": as an MK3 on its own in a slot of
 //                      piper1, the CS8900A reads $030e and the ROM pulls no _EXROM; the image is the 8 KB EEPROM),
 //                      gmod2 (option "reversed": the DIY Gmod2 with the reversed flash data bus; with its serial EEPROM,
-//                      empty at the start), gmod3, megabyter, ef3,
+//                      empty at the start), gmod3, megabyter, ef3 (option "cpld<hex>": the value of the CPLD version
+//                      register $de08, default 51 = 1.2.1; "cpldnone": the register does not answer),
 //                      easyflash1 (options "sst": SST39SF040, "m29f040": M29F040, "disable": boot switch off,
 //                      "nobank": $de00 takes no writes), c64megacart, crt
 //                      easyflash1 and ef3 have 256 bytes of RAM at $df00 with the options "ramstuck<b>", "ramaddr<b>",
@@ -58,6 +59,9 @@
 //   PICARTSIM_RRNETBUSY <n>: the EEPROM of an RR-Net MK3 is busy for n ROML reads after each byte write, as a 28C64
 //                      in its write cycle: it reads bit 7 inverted (data polling) and bit 6 toggling, writes are ignored
 //   PICARTSIM_STATE <file>: the power, the reset and the programmer slot, written again whenever one of them changes
+//   EF3CPLD_FAKE <file>: the CPLD firmware of every EasyFlash 3, as the simulated CPLD of PiCartToolGUI/ef3cpld keeps it
+//                      ("ef3-cpld-1.2.2.svf" or "1.2.2": $de08 reads $52; "blank": no answer). Read at each reset, so
+//                      --detect after a write over USB-JTAG shows the new version; it wins over the option cpld<hex>
 //                      ("power 1 reset 0 slot 0"), so a command of --run can check them
 //   PICARTSIM_GPIO <byte>: the levels of the output byte GPIO 8-15 at the start (bit 0 is GPIO 8). The GPIO outputs keep
 //                      the levels of the last run, e.g. $03 after a run that ended with programmer slot 2 active (bit 0
@@ -2443,6 +2447,9 @@ private:
 
 // EasyFlash 3, as described in README_EasyFlash3.md: the CPLD only takes register and flash writes on a rising PHI2
 // edge with the select line active. After a read of $de01 it keeps the slot number on the bus until the next PHI2 edge.
+// $de08 reads the version of the CPLD firmware (cart_usb.vhdl of github.com/KimJorgensen/easyflash, in EF mode after
+// the reset): bits 7-6, 5-3 and 2-0 are the three numbers since 1.0.0, $51 is 1.2.1; 0.9.0-0.9.2 read $a1. The CPLD
+// keeps it on the bus like the slot number.
 // It also drives the data bus while PHI2 is low and a select line is active.
 // 8 MB MX29LV640EB (bottom boot block: 8 sectors of 8 KB in slot 0, banks 0-7 ROML, the KERNALs): A22-A20 slot ($de01),
 // A19 ROMH, A18-A13 bank ($de00), so a 64 KB sector is 8 banks of ROML or of ROMH (as the EF3 code of PiCartTool and
@@ -2480,7 +2487,45 @@ public:
 	const char* Name() const override { return "ef3"; }
 	Flash& GetFlash() { return mFlash; }
 	EFRamModel& Ram() { return mRam; }
-	void Reset() override { mBank = 0; mSlot3 = 0; mControl = 0; mDataOutValid = false; mFlash.Reset(); }
+	void Parse(const std::vector<std::string>& parts)
+	{
+		mRam.Parse(parts);
+		for (const std::string& part : parts)
+		{
+			if (part == "cpldnone") mVersion = -1;
+			else if (part.rfind("cpld", 0) == 0) mVersion = (int) strtol(part.c_str() + 4, nullptr, 16);
+		}
+	}
+	void Reset() override
+	{
+		mBank = 0; mSlot3 = 0; mControl = 0; mDataOutValid = false; mOutRegister = 1; mFlash.Reset();
+		ReadFakeCpld();
+	}
+	// EF3CPLD_FAKE: the firmware the simulated CPLD of ef3cpld.py holds, a.b.c as the value of $de08 (aa bbb ccc)
+	void ReadFakeCpld()
+	{
+		const char* path = getenv("EF3CPLD_FAKE");
+		FILE* f = path ? fopen(path, "r") : nullptr;
+		if (!f)
+		{
+			return;
+		}
+		char line[256] = "";
+		if (fgets(line, sizeof(line), f))
+		{
+			const char* text = strncmp(line, "ef3-cpld-", 9) == 0 ? line + 9 : line;
+			int a, b, c;
+			if (strncmp(text, "blank", 5) == 0)
+			{
+				mVersion = -1;
+			}
+			else if (sscanf(text, "%d.%d.%d", &a, &b, &c) == 3)
+			{
+				mVersion = (a & 3) << 6 | (b & 7) << 3 | (c & 7);
+			}
+		}
+		fclose(f);
+	}
 	void Step(const Bus& before, const Bus& now) override
 	{
 		bool rising = now.phi2 && !before.phi2;
@@ -2509,9 +2554,11 @@ public:
 				mFlash.Write(mSlot, FlashAddress(now), now.data);
 			}
 		}
-		if (StartsRead(before, now, [](const Bus& b) { return b.io1; }) && (now.address & 0xff) == 1)
+		int reg = now.address & 0xff;
+		if (StartsRead(before, now, [](const Bus& b) { return b.io1; }) && (reg == 1 || (reg == 8 && mVersion >= 0)))
 		{
 			mDataOutValid = true;
+			mOutRegister = reg;
 		}
 	}
 	bool Drive(const Bus& bus, int& value) override
@@ -2523,14 +2570,19 @@ public:
 			return true;
 		}
 		// While PHI2 is low the CPLD drives the bus for every select line (a VIC read), otherwise only for $de01
-		bool selected = bus.roml || bus.romh || (bus.io1 && ((bus.address & 0xff) == 1 || !bus.phi2));
+		int reg = bus.address & 0xff;
+		bool selected = bus.roml || bus.romh || (bus.io1 && (reg == 1 || (reg == 8 && mVersion >= 0) || !bus.phi2));
 		if (!selected || (bus.write && bus.phi2))
 		{
 			return false;
 		}
-		if (mDataOutValid || bus.io1)
+		if (bus.io1 && bus.phi2)
 		{
-			value = mSlot3;
+			value = reg == 8 ? mVersion : mSlot3;
+		}
+		else if (mDataOutValid || bus.io1)
+		{
+			value = mOutRegister == 8 ? mVersion : mSlot3;
 		}
 		else
 		{
@@ -2547,6 +2599,8 @@ private:
 	EFRamModel mRam;
 	Flash mFlash;
 	int mBank = 0, mSlot3 = 0, mControl = 0;
+	// The value of $de08, -1: no version register; the register whose value stays on the bus after its read
+	int mVersion = 0x51, mOutRegister = 1;
 	bool mDataOutValid = false;
 };
 
@@ -2959,7 +3013,7 @@ std::unique_ptr<Cartridge> MakeCartridge(const std::string& spec)
 	{
 		auto* ef3 = new EF3Cartridge();
 		ef3->Fill(haveImage ? &image : nullptr, blank);
-		ef3->Ram().Parse(parts);
+		ef3->Parse(parts);
 		cart.reset(ef3);
 	}
 	else if (type == "c64megacart")
