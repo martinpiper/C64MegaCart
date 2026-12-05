@@ -1036,6 +1036,81 @@ def basic_prg(text: str) -> bytes:
     return b"\x01\x08" + (0x0801 + 2 + len(line)).to_bytes(2, "little") + line + b"\x00\x00"
 
 
+class EF3CpldTests(unittest.TestCase):
+    """The CPLD of the EasyFlash 3 over USB-JTAG (ef3cpld/), with its simulated CPLD instead of the hardware."""
+    FOLDER = os.path.join(GUI, "ef3cpld")
+
+    def ef3cpld(self, *args):
+        result = subprocess.run([sys.executable, "-I", os.path.join(self.FOLDER, "ef3cpld.py")] + list(args),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        return result.returncode, result.stdout
+
+    def test_actions(self):
+        check = o.find_action("--run:CPLD check (USB-JTAG)")
+        write = o.find_action("--run:Write CPLD firmware (USB-JTAG)")
+        self.assertTrue(check.jtag and write.jtag)
+        self.assertEqual(write.confirm_word, "WRITE CPLD")
+        self.assertIn(check, o.actions_for(o.EF3))
+        run = o.tokens(check, [], "/home/pi/C64MegaCart", "/home/pi/C64MegaCart/PiCartToolGUI")
+        self.assertEqual(run[0], "--run")
+        self.assertIn("d=/home/pi/C64MegaCart/PiCartToolGUI/ef3cpld;", run[1])
+        # The GUI folder on a Pi in both layouts
+        self.assertEqual(layout.Place("/home/pi/C64MegaCart", False).gui(), "/home/pi/C64MegaCart/PiCartToolGUI")
+        self.assertTrue(layout.Place("/home/soenke/git/cartridge", True).gui().endswith("/C64MegaCart/PiCartToolGUI")
+                        or not layout.CARTRIDGE)
+        self.assertTrue(run[1].endswith('"$d/ef3cpld.sh"'))
+        self.assertEqual(run[2:], ["--waitbutton", "--detect"])
+        self.assertTrue(o.tokens(write, ["1.2.2"], ".")[1].endswith('"$d/ef3cpld.sh" --write 1.2.2'))
+        self.assertIsNone(o.validate(write, ["1.1.1"]))
+        self.assertIsNotNone(o.validate(write, ["9.9.9"]))
+        for version in o.EF3CPLD_VERSIONS:
+            self.assertTrue(os.path.isfile(os.path.join(self.FOLDER, "svf", "ef3-cpld-%s.svf" % version)), version)
+
+    def test_identify_every_version(self):
+        for version in o.EF3CPLD_VERSIONS:
+            code, out = self.ef3cpld("--fake", version)
+            self.assertEqual(code, 0, out)
+            self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-%s.svf" % version, out)
+            self.assertEqual(out.count("MATCH"), 1, out)
+        code, out = self.ef3cpld("--fake", "blank")
+        self.assertEqual(code, 1, out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "none of the known files", out)
+
+    def test_identify_sends_only_reading_instructions(self):
+        sys.path.insert(0, self.FOLDER)
+        try:
+            import ef3cpld
+        finally:
+            sys.path.remove(self.FOLDER)
+        for version in o.EF3CPLD_VERSIONS:
+            statements = ef3cpld.check_statements(ef3cpld.load(ef3cpld.resolve(version)), False)
+            sent = {ef3cpld.scan_args(t)[1]["TDI"] for t in statements if t[0] == "SIR"}
+            self.assertEqual(sent - set(ef3cpld.READ_IR), set(), version)
+            written = {ef3cpld.scan_args(t)[1]["TDI"] for t in ef3cpld.check_statements(
+                ef3cpld.load(ef3cpld.resolve(version)), True) if t[0] == "SIR"}
+            self.assertTrue({0xED, 0xEA} <= written, version)
+        with tempfile.NamedTemporaryFile("w", suffix=".svf", delete=False) as f:
+            f.write("SIR 8 TDI (fe);\nSDR 32 TDI (0);\nSIR 8 TDI (12);\n")
+        try:
+            code, out = self.ef3cpld("--list", f.name)
+            self.assertEqual(code, 3, out)
+            self.assertIn("not on the list of reading instructions", out)
+        finally:
+            os.unlink(f.name)
+
+    def test_write(self):
+        code, out = self.ef3cpld("--fake", "1.2.1", "--write", "1.2.2")
+        self.assertEqual(code, 0, out)
+        self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.2.svf", out)
+        code, out = self.ef3cpld("--fake", "blank", "--write", "ef3-cpld-1.1.1.svf")
+        self.assertEqual(code, 0, out)
+        self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.1.1.svf", out)
+        code, out = self.ef3cpld("--fake", "blank", "--write", "0.9.0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("no SVF file 0.9.0", out)
+
+
 class UCMenuTests(unittest.TestCase):
     """The menu of UC-Builder for the Megabyter (ucmenu.py); the builds need UC-Builder (wine on Linux)."""
 
@@ -1387,6 +1462,72 @@ class WindowTests(unittest.TestCase):
             self.assertIn("--slots 3 --readef3slot 1", panel.preview.toPlainText())
             self.assertIn(os.path.join(panel.workdir, "slot.crt"), panel.preview.toPlainText())
             w.close()
+
+    def test_ef3_cpld_in_the_window(self):
+        """CPLD check and Write CPLD firmware of an EF3 in the window, with the simulator (the button pressed), a fake
+        lsusb and the simulated CPLD of ef3cpld.py (EF3CPLD_FAKE keeps its firmware): the jumper question, the
+        confirm word, check 1.2.1, write 1.2.2, check 1.2.2; Cancel at the jumper question starts nothing."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+        from picartgui.app import MainWindow
+        app = QApplication.instance() or QApplication([])
+        asked = []
+        answer = [QMessageBox.Ok]
+        saved = QMessageBox.information, QInputDialog.getText
+        QMessageBox.information = staticmethod(lambda _p, _t, text, *r: asked.append(text) or answer[0])
+        QInputDialog.getText = staticmethod(lambda _p, _t, text, *r: (asked.append(text), ("WRITE CPLD", True))[1])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                bin_dir = os.path.join(d, "bin")
+                os.mkdir(bin_dir)
+                with open(os.path.join(bin_dir, "lsusb"), "w") as f:
+                    f.write('#!/bin/bash\n[ "$2" = 0403:8738 ]\n')
+                os.chmod(os.path.join(bin_dir, "lsusb"), 0o755)
+                state = os.path.join(d, "cpld")
+                with open(state, "w") as f:
+                    f.write("1.2.1\n")
+                env = ("PICARTSIM_SLOTS=ef3,empty,empty,empty,empty PICARTSIM_BUTTON=1 EF3CPLD_FAKE=%s PATH=%s:%s"
+                       % (state, bin_dir, os.environ["PATH"]))
+                path = os.path.join(d, "hosts.json")
+                h.save([h.Host(name="sim", kind=h.LOCAL, detect_on_connect=False, picarttool=SIM, environment=env)], path)
+                w = MainWindow(path)
+                panel = next(iter(w.panels.values()))
+                panel.connect()
+                self._wait(app, lambda: panel.connected())
+                panel.run_detect()
+                self._wait(app, lambda: not panel.running and panel.cart_types)
+                self.assertEqual(panel.cart.currentData(), o.EF3)
+
+                def run(label, values=()):
+                    panel.show_action(o.find_action("--run:" + label))
+                    for widget, value in zip(panel.arg_widgets, values):
+                        widget.field.setCurrentText(value)
+                    self.assertIn(o.JTAG_TEXT, panel.help.text())
+                    panel.output.clear()
+                    del asked[:]
+                    panel.run_one()
+                    self._wait(app, lambda: not panel.running, 120)
+                    return panel.output.toPlainText()
+
+                out = run("CPLD check (USB-JTAG)")
+                self.assertTrue(any("JTAG/PROG position" in t for t in asked), asked)
+                self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.1.svf", out)
+                self.assertLess(out.index(o.EF3CPLD_FIRMWARE), out.index("Waiting for button"))
+                self.assertIn("Programmer slot 1: EasyFlash 3", out[out.index("Waiting for button"):])
+                out = run("Write CPLD firmware (USB-JTAG)", ("1.2.2",))
+                self.assertTrue(any("WRITE CPLD" in t for t in asked), asked)
+                self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+                # The simulated EF3 reads $de08 from EF3CPLD_FAKE too: --detect after the button shows the new version
+                # (when this PiCartTool names the CPLD version in --detect)
+                after = out[out.index("Waiting for button"):]
+                if "CPLD firmware" in after:
+                    self.assertIn("CPLD firmware 1.2.2 ($de08 reads $52)", after)
+                self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.2.svf", run("CPLD check (USB-JTAG)"))
+                answer[0] = QMessageBox.Cancel
+                self.assertEqual(run("CPLD check (USB-JTAG)").strip(), "")
+                w.close()
+        finally:
+            QMessageBox.information, QInputDialog.getText = saved
 
     def test_script_in_the_window(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

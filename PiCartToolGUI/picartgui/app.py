@@ -18,8 +18,8 @@ from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QKeySequence, QPalette, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-                               QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from . import about
@@ -88,7 +88,8 @@ def action_tooltip(action: o.Action) -> str:
     long text wraps."""
     import html
     args = " ".join("<%s>" % a.name if not a.optional else "[%s]" % a.name for a in action.args)
-    shown = "--run \"%s\"" % action.run.format(*["<%s>" % a.name for a in action.args], repo="<repository>") \
+    shown = "--run \"%s\"" % action.run.format(*["<%s>" % a.name for a in action.args], repo="<repository>",
+                                         gui="<GUI folder>") \
         if action.run else \
         (action.flag + " " + args).strip()
     parts = ["<b>%s</b>" % html.escape(action.label), "<tt>%s</tt>" % html.escape(shown)]
@@ -102,6 +103,8 @@ def action_tooltip(action: o.Action) -> str:
         parts.append(html.escape(o.TEENSY_TEXT))
     if action.kff:
         parts.append(html.escape(o.KFF_STEPS[action.kff]).replace("\n", "<br>"))
+    if action.jtag:
+        parts.append(html.escape(o.JTAG_TEXT).replace("\n", "<br>"))
     if action.danger:
         parts.append("⚠ " + html.escape(action.danger))
     parts.append("<i>Double click: into the command</i>")
@@ -3027,7 +3030,7 @@ class Step:
         if self.action is None:
             return list(self.raw)
         values = [panel.absolute(arg, v) for arg, v in zip(self.action.args, self.values)]
-        return o.tokens(self.action, values, panel.repository())
+        return o.tokens(self.action, values, panel.repository(), panel.gui_folder())
 
     def text(self, panel: "HostPanel") -> str:
         return " ".join(shlex.quote(t) for t in self.tokens(panel))
@@ -3181,9 +3184,18 @@ class HostPanel(QWidget):
         right = QVBoxLayout()
         self.form_box = QGroupBox("Function")
         fl = QVBoxLayout(self.form_box)
+        # The help of a function can be longer than the box (the steps of the Kung Fu Flash and the EF3 CPLD): it scrolls
         self.help = QLabel()
         self.help.setWordWrap(True)
-        fl.addWidget(self.help)
+        self.help.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.help.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.help_scroll = QScrollArea()
+        self.help_scroll.setWidget(self.help)
+        self.help_scroll.setWidgetResizable(True)
+        self.help_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.help_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.help_scroll.setMinimumHeight(self.help.fontMetrics().lineSpacing() * 6)
+        fl.addWidget(self.help_scroll, 1)
         self.form = QFormLayout()
         fl.addLayout(self.form)
         fb = QHBoxLayout()
@@ -3195,7 +3207,7 @@ class HostPanel(QWidget):
         fb.addWidget(self.add_button)
         fb.addWidget(self.run_one_button)
         fl.addLayout(fb)
-        right.addWidget(self.form_box)
+        right.addWidget(self.form_box, 3)
 
         cmd_box = QGroupBox("Command")
         cl = QVBoxLayout(cmd_box)
@@ -3241,7 +3253,7 @@ class HostPanel(QWidget):
         rb.addWidget(self.run_button)
         rb.addWidget(self.stop_button)
         cl.addLayout(rb)
-        right.addWidget(cmd_box, 1)
+        right.addWidget(cmd_box, 2)
         right_widget = QWidget()
         right_widget.setLayout(right)
         right.setContentsMargins(0, 0, 0, 0)
@@ -3325,6 +3337,10 @@ class HostPanel(QWidget):
 
     def repository(self) -> str:
         return self.host.repository()
+
+    def gui_folder(self) -> str:
+        """The GUI folder on the host (ef3cpld/ is in it): this one for a program on this computer (the simulator)."""
+        return layout.GUI.replace("\\", "/") if self.host.kind == h.LOCAL else self.place().gui()
 
     def places(self) -> Dict[str, str]:
         repo = self.repository()
@@ -3634,9 +3650,12 @@ class HostPanel(QWidget):
             text += "\n\n" + o.TEENSY_TEXT
         if action.kff:
             text += "\n\n" + o.KFF_STEPS[action.kff]
+        if action.jtag:
+            text += "\n\n" + o.JTAG_TEXT
         if action.danger:
             text += "\n\n⚠ " + action.danger
         self.help.setText(text)
+        self.help_scroll.verticalScrollBar().setValue(0)
         for arg in action.args:
             w = ArgWidget(self, arg)
             self.arg_widgets.append(w)
@@ -3960,6 +3979,11 @@ class HostPanel(QWidget):
                     return False
             if a.pgm:
                 if QMessageBox.information(self, APP_NAME, o.PGM_TEXT + "\n\nIs the PGM jumper set?",
+                                           QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+                    return False
+            if a.jtag:
+                if QMessageBox.information(self, APP_NAME, o.JTAG_TEXT + "\n\nAre the 4 jumpers of the EF3 in the "
+                                           "JTAG/PROG position and is its USB cable on the Pi?",
                                            QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
                     return False
             if a.kff:
