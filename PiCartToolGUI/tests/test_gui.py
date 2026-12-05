@@ -1517,6 +1517,11 @@ class WindowTests(unittest.TestCase):
                 out = run("Write CPLD firmware (USB-JTAG)", ("1.2.2",))
                 self.assertTrue(any("WRITE CPLD" in t for t in asked), asked)
                 self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+                # The simulated EF3 reads $de08 from EF3CPLD_FAKE too: --detect after the button shows the new version
+                # (when this PiCartTool names the CPLD version in --detect)
+                after = out[out.index("Waiting for button"):]
+                if "CPLD firmware" in after:
+                    self.assertIn("CPLD firmware 1.2.2 ($de08 reads $52)", after)
                 self.assertIn(o.EF3CPLD_FIRMWARE + "ef3-cpld-1.2.2.svf", run("CPLD check (USB-JTAG)"))
                 answer[0] = QMessageBox.Cancel
                 self.assertEqual(run("CPLD check (USB-JTAG)").strip(), "")
