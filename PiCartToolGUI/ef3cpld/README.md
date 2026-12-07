@@ -80,4 +80,5 @@ Exit codes: 0 identified (or written and identified), 1 no file matches or the w
 (jumpers, power) or the CPLD is protected, 3 an error in a file or the arguments.
 
 Status: the check is tested on a real EF3 (2026-12-07, Pi Zero 2 W: IDCODE `$59608093`, firmware 1.2.1 matches in three
-runs, 90 to 110 seconds each). The write is tested with the simulated CPLD only.
+runs, 90 to 110 seconds each). The write too: 1.2.1 over 1.2.1, verified,
+283 seconds and the check after it.
