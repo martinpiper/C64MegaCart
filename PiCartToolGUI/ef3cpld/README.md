@@ -55,10 +55,10 @@ pin of P2 with the pin of P1 next to it:
 
 | P2 pin | FT245R | P1 pin | CPLD |
 | ------ | ------ | ------ | ---- |
-| 1      | D3     | 3      | TDI  |
-| 2      | D2     | 4      | TMS  |
-| 3      | D1     | 5      | TCK  |
-| 4      | D0     | 6      | TDO  |
+| 1      | D0     | 3      | TDI  |
+| 2      | D1     | 4      | TMS  |
+| 3      | D2     | 5      | TCK  |
+| 4      | D3     | 6      | TDO  |
 
 In this position the USB transfer of the EF3 does not work; put the jumpers back afterwards. The CPLD gets its power
 from the expansion port, so the EF3 must be in a programmer slot that is on (`PiCartTool --run`). Only one EF3 may be
@@ -79,4 +79,5 @@ At `--waitbutton` the power is off: put the jumpers back, press the button, and 
 Exit codes: 0 identified (or written and identified), 1 no file matches or the write failed, 2 no XC95144XL answers
 (jumpers, power) or the CPLD is protected, 3 an error in a file or the arguments.
 
-Status: tested with the simulated CPLD only; the first test on a real EF3 still needs the USB cable.
+Status: the check is tested on a real EF3 (2026-12-07, Pi Zero 2 W: IDCODE `$59608093`, firmware 1.2.1 matches in three
+runs, 90 to 110 seconds each). The write is tested with the simulated CPLD only.

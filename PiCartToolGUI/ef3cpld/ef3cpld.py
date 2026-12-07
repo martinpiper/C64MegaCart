@@ -160,10 +160,10 @@ def is_xc95144xl_svf(statements):
 # ---------------------------------------------------------------------------------------------------------------------
 # JTAG over the FT245R in synchronous bit bang mode
 
-TDO_BIT = 0x01  # D0
-TCK_BIT = 0x02  # D1
-TMS_BIT = 0x04  # D2
-TDI_BIT = 0x08  # D3
+TDI_BIT = 0x01  # D0
+TMS_BIT = 0x02  # D1
+TCK_BIT = 0x04  # D2
+TDO_BIT = 0x08  # D3
 
 
 class FtdiJtag:
@@ -173,6 +173,9 @@ class FtdiJtag:
     def __init__(self, frequency):
         from pyftdi.ftdi import Ftdi
         from pyftdi.usbtools import UsbTools
+        import time
+        import usb.core
+        import usb.util
         try:
             Ftdi.add_custom_product(Ftdi.DEFAULT_VENDOR, 0x8738, "ef3")
         except ValueError:
@@ -182,6 +185,13 @@ class FtdiJtag:
             raise SvfError("no EasyFlash 3 over USB (0403:8738): is its USB cable on the Pi?")
         if len(devices) > 1:
             raise SvfError("%d EasyFlash 3 over USB (0403:8738): connect only the one to use" % len(devices))
+        # Without a USB reset the first packet is often lost when the FT245R was opened before
+        device = usb.core.find(idVendor=0x0403, idProduct=0x8738)
+        if device is not None:
+            device.reset()
+            usb.util.dispose_resources(device)
+            UsbTools.flush_cache()
+            time.sleep(0.5)
         self.ftdi = Ftdi()
         self.ftdi.open_from_url("ftdi://0x0403:0x8738/1")
         self.ftdi.set_bitmode(TCK_BIT | TMS_BIT | TDI_BIT, Ftdi.BitMode.SYNCBB)
