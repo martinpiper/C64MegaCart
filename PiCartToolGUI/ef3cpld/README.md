@@ -40,6 +40,9 @@ The SVF files are those of the zips (in git with LF line endings). Each is erase
   value that differs; after it the CPLD is checked as above. While the CPLD is empty or in ISP mode the EF3 does not
   work. A write that failed can be repeated: the JTAG port works with an empty CPLD too.
 
+With `EF3CPLD_PROGRESS=1` in the environment it prints `@progress <write|check> <percent>` for every percent of the
+whole run (the GUI shows a progress bar from it and leaves the lines out of the output).
+
 `--list` shows the instructions each file would send, `--fake <version>|blank` runs against a simulated CPLD (the
 tests of the GUI use it), `--dump <file>` writes the data read back. `EF3CPLD_FAKE=<file>` in the environment does the
 same with the firmware in that file and keeps a write in it: so the GUI runs check, write and check again with the

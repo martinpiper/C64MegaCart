@@ -356,7 +356,7 @@ PGM_TEXT = ("Set the PGM jumper of the IDE64 before the start. When the LED of t
 # makes its virtual environment with pyftdi at the first run. After it the power goes off at --waitbutton for the
 # jumpers, then --detect reads the version register $de08 again.
 EF3CPLD = ('trap "" HUP; d={gui}/ef3cpld; if ! lsusb -d 0403:8738 > /dev/null; then echo "No EasyFlash 3 over USB (0403:8738): the USB cable of the '
-           'EF3 is not on the Pi"; exit 1; fi; "$d/ef3cpld.sh"')
+           'EF3 is not on the Pi"; exit 1; fi; EF3CPLD_PROGRESS=1 "$d/ef3cpld.sh"')
 EF3CPLD_ID = EF3CPLD
 EF3CPLD_WRITE = EF3CPLD + " --write {0}"
 EF3CPLD_AFTER = ("--waitbutton", "--detect")

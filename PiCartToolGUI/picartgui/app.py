@@ -18,7 +18,7 @@ from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QKeySequence, QPalette, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -36,6 +36,7 @@ from . import chameleon
 from . import kungfu
 from . import hosts as h
 from . import options as o
+from . import progress
 from . import runner
 from . import scripts
 from . import services as sv
@@ -3243,6 +3244,10 @@ class HostPanel(QWidget):
         self.estimate_label.setToolTip("A rough estimate from measurements of a Pi Zero 2W, corrected for this Pi after "
                                        "every run without an error")
         cl.addWidget(self.estimate_label)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setToolTip("EasyFlash 3: the progress of the CPLD check or write, the check after the write included")
+        self.progress_bar.hide()
+        cl.addWidget(self.progress_bar)
         rb = QHBoxLayout()
         self.run_button = QPushButton("Run command")
         self.run_button.setToolTip("Ctrl+Enter")
@@ -3796,6 +3801,8 @@ class HostPanel(QWidget):
         for s in steps:
             if s.action is None:
                 spec += [(t, []) for t in s.raw if t.startswith("--")][:1] or [("--raw", [])]
+            elif s.action.jtag:
+                spec += [("cpldwrite" if s.action.args else "cpldcheck", [])] + [(f, []) for f in s.action.after]
             else:
                 spec.append((s.action.flag, [self.absolute(arg, v) for arg, v in zip(s.action.args, s.values)]))
         return estimate.estimate(spec, self.cart.currentData(), self.slots.value(), self.gpiofast(), self.count_of)
@@ -3825,6 +3832,16 @@ class HostPanel(QWidget):
         if self.last_took:
             text = (text + "   ·   " if text else "") + "Last run: " + self.last_took[0].lower() + self.last_took[1:]
         self.estimate_label.setText(text)
+
+    def cpld_progress(self, value: tuple):
+        """The progress bar of the EF3 CPLD: (phase, percent) of ef3cpld.py, or ("button", 100)."""
+        phase, percent = value
+        if not self.running:
+            return
+        self.progress_bar.setValue(percent)
+        self.progress_bar.setFormat({"start": "Starting…", "write": "Writing the CPLD: %p %",
+                                     "check": "Checking the CPLD: %p %",
+                                     "button": "Done: jumpers back, then press the button"}.get(phase, "%p %"))
 
     def show_progress(self):
         if not self.running or self.run_started is None:
@@ -4664,7 +4681,22 @@ class HostPanel(QWidget):
         self.show_progress()
         self.run_timer.start()
 
+        cpld_run = program is None and any(st.action is not None and st.action.jtag for st in steps)
+        lines = progress.Filter()
+        if cpld_run:
+            self.cpld_progress(("start", 0))
+            self.progress_bar.show()
+
         def on_output(text: str):
+            if cpld_run:
+                text, found = lines.feed(text)
+                # The button text only after ef3cpld.py ran right
+                if "Waiting for button" in text and "".join(collected + [text]).count(o.EF3CPLD_FIRMWARE + "ef3-cpld-"):
+                    found.append(("button", 100))
+                for value in found:
+                    self.bridge.done.emit(self.cpld_progress, value)
+                if not text:
+                    return
             collected.append(text)
             self.bridge.output.emit(text)
 
@@ -4679,6 +4711,11 @@ class HostPanel(QWidget):
 
         def done(result):
             self.running = False
+            self.progress_bar.hide()
+            held = lines.flush()
+            if held:
+                collected.append(held)
+                self.log(held)
             if teensy_run:
                 self.teensy_progress_end(result if not isinstance(result, Exception) else -1, "".join(collected))
             if kff_run:
