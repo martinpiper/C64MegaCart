@@ -631,6 +631,26 @@ class CrtTests(unittest.TestCase):
             self.assertEqual(set(back.roml[1][4096:]), {0xff})
 
 
+class ProgressTests(unittest.TestCase):
+    def test_progress_lines_in_pieces(self):
+        from picartgui.progress import Filter
+        text = "a\n@progress write 3\r\nb @progress x 1\n@progress check 100\nPress? "
+        for size in (1, 2, 5, 100):
+            f = Filter()
+            out, found = "", []
+            for i in range(0, len(text), size):
+                o_, f_ = f.feed(text[i:i + size])
+                out += o_
+                found += f_
+            self.assertEqual(out + f.flush(), "a\nb @progress x 1\nPress? ")
+            self.assertEqual(found, [("write", 3), ("check", 100)])
+
+    def test_cpld_estimate(self):
+        e = estimate.estimate([("cpldwrite", []), ("--waitbutton", []), ("--detect", [])], o.EF3, 1, True, lambda p: None)
+        self.assertIn("6 min", estimate.text(e, {}))
+        self.assertIn("plus the wait for the button", estimate.text(e, {}))
+
+
 class EstimateTests(unittest.TestCase):
     """The estimate against the times measured on piper2 (Pi Zero 2W, 5 slots, README flash times and TODO)."""
     @staticmethod
@@ -1498,7 +1518,16 @@ class WindowTests(unittest.TestCase):
                 self._wait(app, lambda: not panel.running and panel.cart_types)
                 self.assertEqual(panel.cart.currentData(), o.EF3)
 
+                seen = []
+                shown = panel.cpld_progress
+
+                def recorded(value):
+                    shown(value)
+                    seen.append(value + (panel.progress_bar.isHidden(), panel.progress_bar.value()))
+                panel.cpld_progress = recorded
+
                 def run(label, values=()):
+                    del seen[:]
                     panel.show_action(o.find_action("--run:" + label))
                     for widget, value in zip(panel.arg_widgets, values):
                         widget.field.setCurrentText(value)
@@ -1517,6 +1546,15 @@ class WindowTests(unittest.TestCase):
                 out = run("Write CPLD firmware (USB-JTAG)", ("1.2.2",))
                 self.assertTrue(any("WRITE CPLD" in t for t in asked), asked)
                 self.assertIn(o.EF3CPLD_WRITTEN + "ef3-cpld-1.2.2.svf", out)
+                # The progress bar: writing, then checking, up to 100 %, hidden at the end; not in the output
+                self.assertNotIn("@progress", out)
+                phases = [s[0] for s in seen]
+                self.assertEqual(sorted(set(phases), key=phases.index), ["start", "write", "check", "button"])
+                percents = [s[1] for s in seen]
+                self.assertEqual(percents, sorted(percents))
+                self.assertEqual([s[1] for s in seen if s[0] == "check"][-1], 100)
+                self.assertTrue(all(not s[2] and s[3] == s[1] for s in seen if s[0] in ("write", "check")), seen)
+                self.assertTrue(panel.progress_bar.isHidden())
                 # The simulated EF3 reads $de08 from EF3CPLD_FAKE too: --detect after the button shows the new version
                 # (when this PiCartTool names the CPLD version in --detect)
                 after = out[out.index("Waiting for button"):]

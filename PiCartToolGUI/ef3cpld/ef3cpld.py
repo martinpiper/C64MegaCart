@@ -160,10 +160,10 @@ def is_xc95144xl_svf(statements):
 # ---------------------------------------------------------------------------------------------------------------------
 # JTAG over the FT245R in synchronous bit bang mode
 
-TDO_BIT = 0x01  # D0
-TCK_BIT = 0x02  # D1
-TMS_BIT = 0x04  # D2
-TDI_BIT = 0x08  # D3
+TDI_BIT = 0x01  # D0
+TMS_BIT = 0x02  # D1
+TCK_BIT = 0x04  # D2
+TDO_BIT = 0x08  # D3
 
 
 class FtdiJtag:
@@ -173,6 +173,9 @@ class FtdiJtag:
     def __init__(self, frequency):
         from pyftdi.ftdi import Ftdi
         from pyftdi.usbtools import UsbTools
+        import time
+        import usb.core
+        import usb.util
         try:
             Ftdi.add_custom_product(Ftdi.DEFAULT_VENDOR, 0x8738, "ef3")
         except ValueError:
@@ -182,6 +185,13 @@ class FtdiJtag:
             raise SvfError("no EasyFlash 3 over USB (0403:8738): is its USB cable on the Pi?")
         if len(devices) > 1:
             raise SvfError("%d EasyFlash 3 over USB (0403:8738): connect only the one to use" % len(devices))
+        # Without a USB reset the first packet is often lost when the FT245R was opened before
+        device = usb.core.find(idVendor=0x0403, idProduct=0x8738)
+        if device is not None:
+            device.reset()
+            usb.util.dispose_resources(device)
+            UsbTools.flush_cache()
+            time.sleep(0.5)
         self.ftdi = Ftdi()
         self.ftdi.open_from_url("ftdi://0x0403:0x8738/1")
         self.ftdi.set_bitmode(TCK_BIT | TMS_BIT | TDI_BIT, Ftdi.BitMode.SYNCBB)
@@ -342,12 +352,41 @@ PATH_TO = {
 }
 
 
+def cost(tokens):
+    """The time of an SVF statement, about: the USB transfers of up to 64 clocks."""
+    if tokens[0] == "RUNTEST":
+        return 1 + int(float(tokens[1])) // 64
+    return 2 if tokens[0] in ("SIR", "SDR") else 0
+
+
+class Work:
+    """The progress of everything to do (write and check together) as lines "@progress <phase> <percent>", one for each
+    percent, for the progress bar of the GUI. Only with EF3CPLD_PROGRESS=1 in the environment."""
+
+    def __init__(self, programs=()):
+        self.total = sum(cost(tokens) for program in programs for tokens in program)
+        self.done = 0
+        self.phase = ""
+        self.last = None
+
+    def add(self, tokens):
+        if not self.total or os.environ.get("EF3CPLD_PROGRESS") != "1":
+            return
+        self.done += cost(tokens)
+        now = (self.phase, min(100, self.done * 100 // self.total))
+        if now != self.last:
+            self.last = now
+            print("@progress %s %d" % now)
+            sys.stdout.flush()
+
+
 class Mismatch(Exception):
     pass
 
 
 class Player:
-    def __init__(self, jtag, write=False, stop_on_mismatch=False):
+    def __init__(self, jtag, write=False, stop_on_mismatch=False, work=None):
+        self.work = work or Work()
         self.jtag = jtag
         self.write = write
         self.stop_on_mismatch = stop_on_mismatch
@@ -413,8 +452,9 @@ class Player:
         total = len(statements)
         for number, tokens in enumerate(statements):
             command = tokens[0]
-            if progress and number % 200 == 0:
+            if progress and number % 10 == 0:
                 progress(number, total)
+            self.work.add(tokens)
             if command in ("SIR", "SDR"):
                 length, fields = scan_args(tokens)
                 if command == "SIR":
@@ -461,11 +501,11 @@ def load(path):
         return parse_svf(f.read())
 
 
-def identify(jtag, programs, dump=None):
+def identify(jtag, programs, dump=None, work=None):
     """Plays the verify part of each program; returns the names that match."""
     matches = []
     for index, (name, statements) in enumerate(programs):
-        player = Player(jtag)
+        player = Player(jtag, work=work)
         player.run(statements)
         if index == 0:
             if dump:
@@ -566,15 +606,19 @@ def main(argv):
         if status & 0xE3 != 0x01:
             print("The CPLD is read or write protected (status $%02x): its data can not be compared or written" % status)
             return 2
+        work = Work(([write_statements] if write_statements else []) + [statements for _, statements in programs])
         if write_statements:
             name = os.path.basename(write)
+            work.phase = "write"
             print("Writing %s: erase, program and verify (takes a few minutes; the EF3 does not work meanwhile)" % name)
             sys.stdout.flush()
             started = time.time()
-            player = Player(jtag, write=True, stop_on_mismatch=True)
+            player = Player(jtag, write=True, stop_on_mismatch=True, work=work)
             last = [-1]
 
             def progress(done, total):
+                if os.environ.get("EF3CPLD_PROGRESS") == "1":
+                    return
                 percent = done * 100 // total
                 if percent // 10 != last[0]:
                     last[0] = percent // 10
@@ -591,7 +635,8 @@ def main(argv):
                 with open(state, "w") as f:
                     f.write((jtag.firmware or "blank") + "\n")
             print("Identifying it again:")
-        matches = identify(jtag, programs, dump)
+        work.phase = "check"
+        matches = identify(jtag, programs, dump, work)
         if write_statements:
             return 0 if matches == [os.path.basename(write)] or os.path.basename(write) not in dict(programs) else 1
         return 0 if len(matches) == 1 else 1

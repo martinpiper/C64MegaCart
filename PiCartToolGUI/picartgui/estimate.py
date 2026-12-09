@@ -30,6 +30,8 @@ EEPROM_READ_S = 0.3
 EF3_READ_ALL_S = 20.0  # --readef3, 8 MB
 EF3_SLOT_WRITE_US = 43.0  # --writeef3slot: up to about 45 s for a full slot of 1 MB
 START_S = 0.5          # login of sudo, start of PiCartTool, power on
+CPLD_CHECK_S = 95.0    # EF3: CPLD check and Write CPLD firmware over USB-JTAG (Pi Zero 2W, 2026-12-07)
+CPLD_WRITE_S = 380.0
 DEFAULT_S = 1.0        # a step without its own value
 
 # Steps that wait for someone: no estimate of the whole command
@@ -143,6 +145,8 @@ def estimate(steps: List[Tuple[str, List[str]]], cart_type: str, slots: int, gpi
                 e.parts.append(Part(flag, 2.0 + c[1] * EF3_SLOT_WRITE_US / 1e6 * (1 + 0.05 * (slots - 1)), "ef3"))
         elif flag == "--poweron":
             e.parts.append(Part(flag, float(int(values[0], 0)) if values and values[0].strip() else 0.0, "other"))
+        elif flag in ("cpldcheck", "cpldwrite"):
+            e.parts.append(Part(flag, CPLD_CHECK_S if flag == "cpldcheck" else CPLD_WRITE_S, "cpld"))
         elif flag in ("--detect", "--probe"):
             e.parts.append(Part(flag, 2.0, "other"))
         else:

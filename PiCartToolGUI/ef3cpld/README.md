@@ -40,6 +40,9 @@ The SVF files are those of the zips (in git with LF line endings). Each is erase
   value that differs; after it the CPLD is checked as above. While the CPLD is empty or in ISP mode the EF3 does not
   work. A write that failed can be repeated: the JTAG port works with an empty CPLD too.
 
+With `EF3CPLD_PROGRESS=1` in the environment it prints `@progress <write|check> <percent>` for every percent of the
+whole run (the GUI shows a progress bar from it and leaves the lines out of the output).
+
 `--list` shows the instructions each file would send, `--fake <version>|blank` runs against a simulated CPLD (the
 tests of the GUI use it), `--dump <file>` writes the data read back. `EF3CPLD_FAKE=<file>` in the environment does the
 same with the firmware in that file and keeps a write in it: so the GUI runs check, write and check again with the
@@ -55,10 +58,10 @@ pin of P2 with the pin of P1 next to it:
 
 | P2 pin | FT245R | P1 pin | CPLD |
 | ------ | ------ | ------ | ---- |
-| 1      | D3     | 3      | TDI  |
-| 2      | D2     | 4      | TMS  |
-| 3      | D1     | 5      | TCK  |
-| 4      | D0     | 6      | TDO  |
+| 1      | D0     | 3      | TDI  |
+| 2      | D1     | 4      | TMS  |
+| 3      | D2     | 5      | TCK  |
+| 4      | D3     | 6      | TDO  |
 
 In this position the USB transfer of the EF3 does not work; put the jumpers back afterwards. The CPLD gets its power
 from the expansion port, so the EF3 must be in a programmer slot that is on (`PiCartTool --run`). Only one EF3 may be
@@ -79,4 +82,6 @@ At `--waitbutton` the power is off: put the jumpers back, press the button, and 
 Exit codes: 0 identified (or written and identified), 1 no file matches or the write failed, 2 no XC95144XL answers
 (jumpers, power) or the CPLD is protected, 3 an error in a file or the arguments.
 
-Status: tested with the simulated CPLD only; the first test on a real EF3 still needs the USB cable.
+Status: the check is tested on a real EF3 (2026-12-07, Pi Zero 2 W: IDCODE `$59608093`, firmware 1.2.1 matches in three
+runs, 90 to 110 seconds each). The write too: 1.2.1 over 1.2.1, verified,
+283 seconds and the check after it.
