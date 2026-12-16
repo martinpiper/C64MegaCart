@@ -1,0 +1,13 @@
+*.abs
+*.jed
+*.log
+*.lst
+*.pla
+*.sim
+*.so
+*.wo
+*.tt2
+*.tt3
+*.pin
+*.io
+*.fit

@@ -1,0 +1,90 @@
+Name       ATF1502AS.pld;
+Partno     ;
+Date       ;
+Revision   ;
+Designer   ;
+Company    ;
+Assembly   ;
+Location   ;
+Device     F1502ISPTQFP44;
+
+/* *************** INPUT PINS *********************/
+PIN 37 = clk;        /* Global Clock input (GCLK1 on TQFP44) */
+PIN 39 = !rst_n;     /* Active-low Reset (GCLR on TQFP44) */
+PIN 38 = !oe_n;      /* Active-low Output Enable (OE1 on TQFP44) */
+
+Pin 2  = PHI2;
+Pin 3  = R_W;
+Pin 5  = _IO1;
+Pin 6  = _IO2;
+Pin 8  = A15;
+
+PIN 19 = D0;
+PIN 20 = D1;
+PIN 21 = D2;
+PIN 22 = D3;
+PIN 28 = D4;
+PIN 27 = D5;
+PIN 25 = D6;
+PIN 23 = D7;
+
+/* *************** OUTPUT PINS ********************/
+PIN 44 = Q0;
+PIN 43 = Q1;
+PIN 42 = Q2;
+PIN 35 = Q3;
+PIN 34 = Q4;
+PIN 33 = Q5;
+PIN 31 = Q6;
+PIN 30 = Q7;
+
+Pin 10 = _GAME;
+Pin 11 = _EXROM;
+
+Node REQFLASH;
+
+/* *************** LOGIC EQUATIONS ****************/
+!_GAME = PHI2 & REQFLASH & A15 & !R_W;
+!_LAT0 = PHI2 & !R_W & !_IO1;
+!_LAT1 = PHI2 & !R_W & !_IO2;
+
+Q0.d  = D0;
+Q0.ck = _LAT0;
+Q0.ar = rst_n;
+/*Q0.oe = oe_n;*/
+
+Q1.d  = D1;
+Q1.ck = _LAT0;
+Q1.ar = rst_n;
+
+Q2.d  = D2;
+Q2.ck = _LAT0;
+Q2.ar = rst_n;
+
+Q3.d  = D3;
+Q3.ck = _LAT0;
+Q3.ar = rst_n;
+
+Q4.d  = D4;
+Q4.ck = _LAT0;
+Q4.ar = rst_n;
+
+Q5.d  = D5;
+Q5.ck = _LAT0;
+Q5.ar = rst_n;
+
+Q6.d  = D6;
+Q6.ck = _LAT0;
+Q6.ar = rst_n;
+
+Q7.d  = D7;
+Q7.ck = _LAT0;
+Q7.ar = rst_n;
+
+REQFLASH.d  = D6;
+REQFLASH.ck = _LAT1;
+REQFLASH.ar = rst_n;
+
+_EXROM.d  = D7;
+_EXROM.ck = _LAT1;
+_EXROM.ar = rst_n;
