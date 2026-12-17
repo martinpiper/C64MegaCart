@@ -18,6 +18,8 @@ Pin 3  = R_W;
 Pin 5  = _IO1;
 Pin 6  = _IO2;
 Pin 8  = A15;
+Pin 12  = A0;
+Pin 13  = A1;
 
 PIN 19 = D0;
 PIN 20 = D1;
