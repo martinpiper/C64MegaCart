@@ -1,0 +1,5 @@
+﻿Category,Quantity,References,Value,Stock Code,Description,Group Layer,PCB Package,Supplier,Placed
+Capacitors,1,C1,CL05B104KO5NNNC,https://www.mouser.sg/ProductDetail/Samsung-Electro-Mechanics/CL05B104KO5NNNC?qs=hqM3L16%252BxlfT2SKOuAUq6Q%3D%3D,Samsung Electro-Mechanics CL05B104KO5NNNC 100nF Multilayer Ceramic Capacitor MLCC 16V dc +/-10% Tolerance SMD,,CAPC1005X55N,,Top Copper
+Integrated Circuits,1,U1,M29F160FT55N3E2,https://www.mouser.sg/en/ProductDetail/Alliance-Memory/M29F160FT55N3E2?qs=vmHwEFxEFR%252BPKObcaS0Aqw%3D%3D,NOR Flash,,SOP50P2000X120-48N,,Top Copper
+Miscellaneous,1,J1,CONN-DIL44,,0.1in pitch DIL connector strip,,CONN-DIL44,,Top Copper
+Miscellaneous,2,"J2,J3",SIL-100-20,,0.1in pitch header block,,SIL-100-20,,Top Copper
