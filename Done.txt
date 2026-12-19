@@ -259,3 +259,7 @@
 	
 	
 * Need to add dot clock signal to single slot and five slot designs.
+
+
+
+* V6.0 Needs _RWE connected to _ROMH

@@ -110,9 +110,7 @@ memory returns to Read mode and Bus Read operations from the address just progra
 		GAL chip programmer for Arduino: https://github.com/ole00/afterburner
 	Via the cart tool?
 	And C64?
-					
-						
 
 
 
-* PiCartTool move the slots futher apart, to fit carts in their cases...
+* PiCartTool move the slots further apart, to fit carts in their cases...
