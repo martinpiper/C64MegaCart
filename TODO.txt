@@ -113,4 +113,11 @@ memory returns to Read mode and Bus Read operations from the address just progra
 
 
 
+* Alternative to standard JTAG connector...
+	https://www.tag-connect.com/product/tc2050-idc-nl-10-pin-no-legs-cable-with-ribbon-connector
+	and optional retaining clip https://www.tag-connect.com/product/tc2050-clip-3pack-retaining-clip
+	
+
+
+
 * PiCartTool move the slots further apart, to fit carts in their cases...
